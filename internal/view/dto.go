@@ -1,0 +1,361 @@
+package view
+
+import (
+	"sort"
+
+	"wangmiao/pet-backend/internal/clock"
+	"wangmiao/pet-backend/internal/domain"
+	"wangmiao/pet-backend/internal/money"
+	"wangmiao/pet-backend/internal/textutil"
+)
+
+type RoleView struct {
+	RoleID   string `json:"roleId"`
+	RoleName string `json:"roleName"`
+	DeptName string `json:"deptName"`
+}
+
+func RoleViews(roles []domain.RoleInfo) []RoleView {
+	out := make([]RoleView, len(roles))
+	for i, role := range roles {
+		out[i] = RoleView{RoleID: role.ID, RoleName: role.Name, DeptName: "汪喵铺子"}
+	}
+	return out
+}
+
+type LoginResponse struct {
+	UserID           int64      `json:"userId"`
+	Username         string     `json:"username"`
+	Nickname         string     `json:"nickname"`
+	AccessToken      string     `json:"accessToken"`
+	RefreshToken     string     `json:"refreshToken"`
+	ExpiresTime      int64      `json:"expiresTime"`
+	UserRoleDeptList []RoleView `json:"userRoleDeptList"`
+}
+
+type TokenResponse struct {
+	AccessToken  string `json:"accessToken"`
+	RefreshToken string `json:"refreshToken"`
+	ExpiresTime  int64  `json:"expiresTime"`
+}
+
+type ProfileView struct {
+	ID               int64    `json:"id"`
+	Username         string   `json:"username"`
+	Nickname         string   `json:"nickname"`
+	Phone            *string  `json:"phone,omitempty"`
+	Avatar           *string  `json:"avatar,omitempty"`
+	RealName         *string  `json:"realName,omitempty"`
+	EmergencyContact *string  `json:"emergencyContact,omitempty"`
+	Roles            []string `json:"roles"`
+}
+
+func Profile(user domain.User) ProfileView {
+	roles := user.RoleInfos()
+	ids := make([]string, len(roles))
+	for i, role := range roles {
+		ids[i] = role.ID
+	}
+	if ids == nil {
+		ids = []string{}
+	}
+	return ProfileView{
+		ID:               user.ID,
+		Username:         user.Username,
+		Nickname:         user.Nickname,
+		Phone:            user.Phone,
+		Avatar:           user.AvatarURL,
+		RealName:         user.RealName,
+		EmergencyContact: user.EmergencyContact,
+		Roles:            ids,
+	}
+}
+
+type SimpleUser struct {
+	ID       int64   `json:"id"`
+	Username string  `json:"username"`
+	Nickname string  `json:"nickname"`
+	Avatar   *string `json:"avatar,omitempty"`
+}
+
+type VaccineView struct {
+	ID   int64       `json:"id"`
+	Name string      `json:"name"`
+	Date *clock.Date `json:"date,omitempty"`
+}
+
+type PetView struct {
+	ID             int64          `json:"id"`
+	Name           string         `json:"name"`
+	Gender         *string        `json:"gender,omitempty"`
+	Category       *string        `json:"category,omitempty"`
+	Breed          *string        `json:"breed,omitempty"`
+	Birthday       *clock.Date    `json:"birthday,omitempty"`
+	Age            string         `json:"age"`
+	WeightKg       *money.Money   `json:"weightKg,omitempty"`
+	Sterilized     *bool          `json:"sterilized,omitempty"`
+	AvatarURL      *string        `json:"avatarUrl,omitempty"`
+	ChipNumber     *string        `json:"chipNumber,omitempty"`
+	MedicalHistory *string        `json:"medicalHistory,omitempty"`
+	Allergies      *string        `json:"allergies,omitempty"`
+	Vaccines       []VaccineView  `json:"vaccines"`
+	CreatedAt      clock.WallTime `json:"createdAt"`
+	UpdatedAt      clock.WallTime `json:"updatedAt"`
+}
+
+func Pet(pet domain.Pet) PetView {
+	vaccines := append([]domain.VaccineRecord(nil), pet.Vaccines...)
+	sort.SliceStable(vaccines, func(i, j int) bool {
+		return vaccines[i].VaccinatedAt.T.After(vaccines[j].VaccinatedAt.T)
+	})
+	items := make([]VaccineView, len(vaccines))
+	for i, vaccine := range vaccines {
+		item := VaccineView{ID: vaccine.ID, Name: vaccine.VaccineName}
+		if !vaccine.VaccinatedAt.IsZero() {
+			date := vaccine.VaccinatedAt
+			item.Date = &date
+		}
+		items[i] = item
+	}
+	if items == nil {
+		items = []VaccineView{}
+	}
+	age := "未知"
+	if pet.Birthday != nil {
+		age = clock.Age(*pet.Birthday, clock.Today())
+	}
+	return PetView{
+		ID:             pet.ID,
+		Name:           pet.Name,
+		Gender:         pet.Gender,
+		Category:       pet.Category,
+		Breed:          pet.Breed,
+		Birthday:       pet.Birthday,
+		Age:            age,
+		WeightKg:       pet.WeightKg,
+		Sterilized:     pet.Sterilized,
+		AvatarURL:      pet.AvatarURL,
+		ChipNumber:     pet.ChipNumber,
+		MedicalHistory: pet.MedicalHistory,
+		Allergies:      pet.Allergies,
+		Vaccines:       items,
+		CreatedAt:      pet.CreatedAt,
+		UpdatedAt:      pet.UpdatedAt,
+	}
+}
+
+type VetSummary struct {
+	ID                  int64        `json:"id"`
+	Nickname            string       `json:"nickname"`
+	Rating              *money.Money `json:"rating,omitempty"`
+	QualificationStatus *string      `json:"qualificationStatus,omitempty"`
+}
+
+type OrderView struct {
+	ID                 int64           `json:"id"`
+	OrderNumber        string          `json:"orderNumber"`
+	Status             string          `json:"status"`
+	Type               string          `json:"type"`
+	Amount             money.Money     `json:"amount"`
+	PaidAmount         money.Money     `json:"paidAmount"`
+	RefundAmount       money.Money     `json:"refundAmount"`
+	Pet                PetView         `json:"pet"`
+	Veterinarian       *VetSummary     `json:"veterinarian,omitempty"`
+	SymptomTags        []string        `json:"symptomTags"`
+	SymptomDescription string          `json:"symptomDescription"`
+	SymptomDuration    *string         `json:"symptomDuration,omitempty"`
+	Medication         *string         `json:"medication,omitempty"`
+	ClinicExamination  *string         `json:"clinicExamination,omitempty"`
+	MediaURLs          []string        `json:"mediaUrls"`
+	MatchDeadline      *clock.WallTime `json:"matchDeadline,omitempty"`
+	AcceptedAt         *clock.WallTime `json:"acceptedAt,omitempty"`
+	ConsultationEndsAt *clock.WallTime `json:"consultationEndsAt,omitempty"`
+	CompletedAt        *clock.WallTime `json:"completedAt,omitempty"`
+	Diagnosis          *string         `json:"diagnosis,omitempty"`
+	MedicationAdvice   *string         `json:"medicationAdvice,omitempty"`
+	Rating             *int            `json:"rating,omitempty"`
+	ReviewComment      *string         `json:"reviewComment,omitempty"`
+	ComplaintStatus    *string         `json:"complaintStatus,omitempty"`
+	CreatedAt          clock.WallTime  `json:"createdAt"`
+}
+
+func Order(order domain.ConsultationOrder, vet *VetSummary) OrderView {
+	tags := textutil.SplitComma(order.SymptomTags)
+	media := []string{}
+	if order.MediaURLs != nil {
+		media = textutil.SplitLines(*order.MediaURLs)
+	}
+	return OrderView{
+		ID:                 order.ID,
+		OrderNumber:        order.OrderNumber,
+		Status:             order.Status,
+		Type:               order.Type,
+		Amount:             order.Amount,
+		PaidAmount:         order.PaidAmount,
+		RefundAmount:       order.RefundAmount,
+		Pet:                Pet(order.Pet),
+		Veterinarian:       vet,
+		SymptomTags:        tags,
+		SymptomDescription: order.SymptomDescription,
+		SymptomDuration:    order.SymptomDuration,
+		Medication:         order.Medication,
+		ClinicExamination:  order.ClinicExamination,
+		MediaURLs:          media,
+		MatchDeadline:      order.MatchDeadline,
+		AcceptedAt:         order.AcceptedAt,
+		ConsultationEndsAt: order.ConsultationEndsAt,
+		CompletedAt:        order.CompletedAt,
+		Diagnosis:          order.Diagnosis,
+		MedicationAdvice:   order.MedicationAdvice,
+		Rating:             order.Rating,
+		ReviewComment:      order.ReviewComment,
+		ComplaintStatus:    order.ComplaintStatus,
+		CreatedAt:          order.CreatedAt,
+	}
+}
+
+type PaymentResult struct {
+	PaymentNumber            string  `json:"paymentNumber"`
+	Status                   string  `json:"status"`
+	CandidateVeterinarianIds []int64 `json:"candidateVeterinarianIds"`
+}
+
+type CancelResult struct {
+	RefundAmount money.Money `json:"refundAmount"`
+	HandlingFee  money.Money `json:"handlingFee"`
+	Status       string      `json:"status"`
+}
+
+type MessageView struct {
+	ID         int64          `json:"id"`
+	OrderID    int64          `json:"orderId"`
+	SenderID   int64          `json:"senderId"`
+	SenderName string         `json:"senderName"`
+	Type       string         `json:"type"`
+	Content    *string        `json:"content,omitempty"`
+	MediaURL   *string        `json:"mediaUrl,omitempty"`
+	CreatedAt  clock.WallTime `json:"createdAt"`
+}
+
+func Message(message domain.ConsultationMessage, senderName string) MessageView {
+	return MessageView{
+		ID:         message.ID,
+		OrderID:    message.OrderID,
+		SenderID:   message.SenderID,
+		SenderName: senderName,
+		Type:       message.Type,
+		Content:    message.Content,
+		MediaURL:   message.MediaURL,
+		CreatedAt:  message.CreatedAt,
+	}
+}
+
+type VetProfileView struct {
+	UserID              int64           `json:"userId"`
+	Nickname            string          `json:"nickname"`
+	Specializations     string          `json:"specializations"`
+	Availability        string          `json:"availability"`
+	QualificationStatus string          `json:"qualificationStatus"`
+	CertificateNumber   *string         `json:"certificateNumber,omitempty"`
+	CertificateURL      *string         `json:"certificateUrl,omitempty"`
+	QualificationRemark *string         `json:"qualificationRemark,omitempty"`
+	AcceptanceRate      money.Money     `json:"acceptanceRate"`
+	ResponseScore       money.Money     `json:"responseScore"`
+	Rating              money.Money     `json:"rating"`
+	ConsecutiveRejects  int             `json:"consecutiveRejects"`
+	SuspendedUntil      *clock.WallTime `json:"suspendedUntil,omitempty"`
+	PendingBalance      money.Money     `json:"pendingBalance"`
+	AvailableBalance    money.Money     `json:"availableBalance"`
+}
+
+func VetProfile(profile domain.VetProfile) VetProfileView {
+	return VetProfileView{
+		UserID:              profile.UserID,
+		Nickname:            profile.User.Nickname,
+		Specializations:     profile.Specializations,
+		Availability:        profile.Availability,
+		QualificationStatus: profile.QualificationStatus,
+		CertificateNumber:   profile.CertificateNumber,
+		CertificateURL:      profile.CertificateURL,
+		QualificationRemark: profile.QualificationRemark,
+		AcceptanceRate:      profile.AcceptanceRate,
+		ResponseScore:       profile.ResponseScore,
+		Rating:              profile.Rating,
+		ConsecutiveRejects:  profile.ConsecutiveRejects,
+		SuspendedUntil:      profile.SuspendedUntil,
+		PendingBalance:      profile.PendingBalance,
+		AvailableBalance:    profile.AvailableBalance,
+	}
+}
+
+type WithdrawalView struct {
+	ID                int64          `json:"id"`
+	VeterinarianID    int64          `json:"veterinarianId"`
+	VeterinarianName  string         `json:"veterinarianName"`
+	GrossAmount       money.Money    `json:"grossAmount"`
+	HandlingFee       money.Money    `json:"handlingFee"`
+	IncomeTax         money.Money    `json:"incomeTax"`
+	NetAmount         money.Money    `json:"netAmount"`
+	Status            string         `json:"status"`
+	BankAccountMasked string         `json:"bankAccountMasked"`
+	AuditRemark       *string        `json:"auditRemark,omitempty"`
+	CreatedAt         clock.WallTime `json:"createdAt"`
+	UpdatedAt         clock.WallTime `json:"updatedAt"`
+}
+
+func Withdrawal(item domain.Withdrawal) WithdrawalView {
+	return WithdrawalView{
+		ID:                item.ID,
+		VeterinarianID:    item.VeterinarianID,
+		VeterinarianName:  item.Veterinarian.Nickname,
+		GrossAmount:       item.GrossAmount,
+		HandlingFee:       item.HandlingFee,
+		IncomeTax:         item.IncomeTax,
+		NetAmount:         item.NetAmount,
+		Status:            item.Status,
+		BankAccountMasked: item.BankAccountMasked,
+		AuditRemark:       item.AuditRemark,
+		CreatedAt:         item.CreatedAt,
+		UpdatedAt:         item.UpdatedAt,
+	}
+}
+
+type TrendPoint struct {
+	Label      string      `json:"label"`
+	OrderCount int64       `json:"orderCount"`
+	Income     money.Money `json:"income"`
+}
+
+type EarningsView struct {
+	TodayOrderCount    int64        `json:"todayOrderCount"`
+	TodayIncome        money.Money  `json:"todayIncome"`
+	PendingBalance     money.Money  `json:"pendingBalance"`
+	AvailableBalance   money.Money  `json:"availableBalance"`
+	PlatformServiceFee money.Money  `json:"platformServiceFee"`
+	Trend              []TrendPoint `json:"trend"`
+}
+
+type StatisticsView struct {
+	TotalUsers            int64       `json:"totalUsers"`
+	TotalPets             int64       `json:"totalPets"`
+	TotalOrders           int64       `json:"totalOrders"`
+	ActiveOrders          int64       `json:"activeOrders"`
+	CompletedOrders       int64       `json:"completedOrders"`
+	GrossMerchandiseValue money.Money `json:"grossMerchandiseValue"`
+	PlatformIncome        money.Money `json:"platformIncome"`
+}
+
+type CouponView struct {
+	ID        int64          `json:"id"`
+	Reason    string         `json:"reason"`
+	Amount    money.Money    `json:"amount"`
+	ExpiresAt clock.WallTime `json:"expiresAt"`
+	Used      bool           `json:"used"`
+}
+
+type DictItem struct {
+	DictType   string `json:"dictType"`
+	Label      string `json:"label"`
+	Value      string `json:"value"`
+	IsOptional bool   `json:"isOptional"`
+}

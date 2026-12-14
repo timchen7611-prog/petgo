@@ -1,0 +1,111 @@
+package config
+
+import (
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/shopspring/decimal"
+)
+
+const DefaultTokenSecret = "change-this-secret-before-production-7fa8f5d51f1a"
+
+type Config struct {
+	Env                   string
+	Port                  string
+	DBDriver              string
+	DBDSN                 string
+	AutoMigrate           bool
+	TokenSecret           string
+	AccessTokenMinutes    int
+	RefreshTokenDays      int
+	UploadDir             string
+	PublicBaseURL         string
+	AllowedOriginPatterns []string
+	PlatformFeeRate       decimal.Decimal
+	OrderTimeoutScan      time.Duration
+}
+
+func Load() Config {
+	env := getenv("APP_ENV", "dev")
+	driver := strings.ToLower(getenv("DB_DRIVER", "sqlite"))
+	dsn := os.Getenv("DB_DSN")
+	if dsn == "" && driver == "sqlite" {
+		dsn = "file:./data/petdb.sqlite?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
+	}
+	fee := decimal.RequireFromString("0.30")
+	if raw := os.Getenv("PLATFORM_FEE_RATE"); raw != "" {
+		parsed, err := decimal.NewFromString(raw)
+		if err == nil {
+			fee = parsed
+		}
+	}
+	scanMS := getenvInt("ORDER_TIMEOUT_SCAN_MS", 30000)
+	return Config{
+		Env:                   env,
+		Port:                  getenv("SERVER_PORT", "8080"),
+		DBDriver:              driver,
+		DBDSN:                 dsn,
+		AutoMigrate:           env != "prod",
+		TokenSecret:           getenv("TOKEN_SECRET", DefaultTokenSecret),
+		AccessTokenMinutes:    getenvInt("ACCESS_TOKEN_MINUTES", 120),
+		RefreshTokenDays:      getenvInt("REFRESH_TOKEN_DAYS", 30),
+		UploadDir:             getenv("UPLOAD_DIR", "./uploads"),
+		PublicBaseURL:         getenv("PUBLIC_BASE_URL", "http://localhost:8080/admin-api"),
+		AllowedOriginPatterns: splitPatterns(getenv("ALLOWED_ORIGIN_PATTERNS", "*")),
+		PlatformFeeRate:       fee,
+		OrderTimeoutScan:      time.Duration(scanMS) * time.Millisecond,
+	}
+}
+
+func (c Config) Validate() error {
+	if c.Env != "prod" {
+		return nil
+	}
+	if c.TokenSecret == "" || c.TokenSecret == DefaultTokenSecret {
+		return fmt.Errorf("生产环境必须设置 TOKEN_SECRET")
+	}
+	if c.DBDriver != "mysql" || strings.TrimSpace(c.DBDSN) == "" {
+		return fmt.Errorf("生产环境必须设置 DB_DRIVER=mysql 和 DB_DSN")
+	}
+	if c.PlatformFeeRate.IsNegative() {
+		return fmt.Errorf("PLATFORM_FEE_RATE 不正确")
+	}
+	return nil
+}
+
+func getenv(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func getenvInt(key string, fallback int) int {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return fallback
+	}
+	return n
+}
+
+func splitPatterns(raw string) []string {
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part != "" {
+			out = append(out, part)
+		}
+	}
+	if len(out) == 0 {
+		return []string{"*"}
+	}
+	return out
+}
