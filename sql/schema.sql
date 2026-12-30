@@ -128,6 +128,14 @@ CREATE TABLE IF NOT EXISTS `wm_consultation_message` (
   KEY `idx_wm_consultation_message_order_id` (`order_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS `wm_consultation_read_cursor` (
+  `order_id` BIGINT NOT NULL,
+  `user_id` BIGINT NOT NULL,
+  `last_read_msg_id` BIGINT NOT NULL DEFAULT 0,
+  `updated_at` DATETIME(3) DEFAULT NULL,
+  PRIMARY KEY (`order_id`, `user_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS `wm_coupon` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `owner_id` BIGINT NOT NULL,

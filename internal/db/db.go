@@ -61,6 +61,7 @@ func Open(cfg config.Config) (*gorm.DB, error) {
 			&domain.VaccineRecord{},
 			&domain.ConsultationOrder{},
 			&domain.ConsultationMessage{},
+			&domain.ConsultationReadCursor{},
 			&domain.Coupon{},
 			&domain.Withdrawal{},
 			&domain.AuditLog{},

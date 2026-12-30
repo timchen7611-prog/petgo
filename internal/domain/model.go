@@ -244,6 +244,15 @@ type ConsultationMessage struct {
 
 func (ConsultationMessage) TableName() string { return "wm_consultation_message" }
 
+type ConsultationReadCursor struct {
+	OrderID       int64          `gorm:"primaryKey;column:order_id"`
+	UserID        int64          `gorm:"primaryKey;column:user_id"`
+	LastReadMsgID int64          `gorm:"column:last_read_msg_id;not null;default:0"`
+	UpdatedAt     clock.WallTime `gorm:"column:updated_at;autoCreateTime:false"`
+}
+
+func (ConsultationReadCursor) TableName() string { return "wm_consultation_read_cursor" }
+
 type Coupon struct {
 	ID        int64          `gorm:"primaryKey;autoIncrement"`
 	OwnerID   int64          `gorm:"column:owner_id;not null;index"`

@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -118,7 +119,7 @@ func (s *Service) Pay(p auth.Principal, id int64) (view.PaymentResult, error) {
 		if err := saveOrder(tx, &order); err != nil {
 			return err
 		}
-		msg, err := s.addSystemMessage(tx, order, "支付成功，系统正在为您匹配兽医")
+		msg, err := s.addSystemMessage(tx, order, order.OwnerID, "支付成功，系统正在为您匹配兽医")
 		if err != nil {
 			return err
 		}
@@ -126,7 +127,12 @@ func (s *Service) Pay(p auth.Principal, id int64) (view.PaymentResult, error) {
 			ids = []int64{}
 		}
 		result = view.PaymentResult{PaymentNumber: number, Status: order.Status, CandidateVeterinarianIds: ids}
-		publish = func() { s.Hub.PublishMessage(order.ID, msg) }
+		notifyUsers := append([]int64{order.OwnerID}, ids...)
+		statusEvent := orderStatusEvent(order)
+		publish = func() {
+			s.Hub.PublishOrderMessage(order.ID, []int64{order.OwnerID}, msg)
+			s.Hub.PublishOrderUpdate(order.ID, notifyUsers, statusEvent)
+		}
 		return nil
 	})
 	if err != nil {
@@ -215,12 +221,24 @@ func (s *Service) Cancel(p auth.Principal, id int64) (view.CancelResult, error) 
 		if err := saveOrder(tx, &order); err != nil {
 			return err
 		}
-		msg, err := s.addSystemMessage(tx, order, "订单已取消，退款金额："+refund.StringFixed2())
+		msg, err := s.addSystemMessage(tx, order, order.OwnerID, "订单已取消，退款金额："+refund.StringFixed2())
 		if err != nil {
 			return err
 		}
 		result = view.CancelResult{RefundAmount: refund, HandlingFee: fee, Status: next}
-		publish = func() { s.Hub.PublishMessage(order.ID, msg) }
+		participants := orderParticipants(order)
+		statusEvent := orderStatusEvent(order)
+		var notifyVetID int64
+		if order.VeterinarianID != nil {
+			notifyVetID = *order.VeterinarianID
+		}
+		publish = func() {
+			s.Hub.PublishOrderMessage(order.ID, participants, msg)
+			s.Hub.PublishOrderUpdate(order.ID, participants, statusEvent)
+			if notifyVetID > 0 {
+				s.pushUnread(auth.Principal{UserID: notifyVetID, Role: domain.RoleVet})
+			}
+		}
 		return nil
 	})
 	if publish != nil {
@@ -284,8 +302,11 @@ func (s *Service) Accept(p auth.Principal, id int64) (view.OrderView, error) {
 		if err := saveOrder(tx, &order); err != nil {
 			return err
 		}
-		msg, err := s.addSystemMessage(tx, order, profile.User.Nickname+"已接单，问诊会话已开始")
+		msg, err := s.addSystemMessage(tx, order, profile.UserID, profile.User.Nickname+"已接单，问诊会话已开始")
 		if err != nil {
+			return err
+		}
+		if err := upsertReadCursor(tx, order.ID, profile.UserID, msg.ID); err != nil {
 			return err
 		}
 		summary, err := s.summary(tx, order.Veterinarian)
@@ -293,7 +314,14 @@ func (s *Service) Accept(p auth.Principal, id int64) (view.OrderView, error) {
 			return err
 		}
 		result = view.Order(order, summary)
-		publish = func() { s.Hub.PublishMessage(order.ID, msg) }
+		participants := orderParticipants(order)
+		statusEvent := orderStatusEvent(order)
+		ownerID := order.OwnerID
+		publish = func() {
+			s.Hub.PublishOrderMessage(order.ID, participants, msg)
+			s.Hub.PublishOrderUpdate(order.ID, participants, statusEvent)
+			s.pushUnread(auth.Principal{UserID: ownerID, Role: domain.RoleOwner})
+		}
 		return nil
 	})
 	if publish != nil {
@@ -377,8 +405,11 @@ func (s *Service) Complete(p auth.Principal, id int64, req view.CompleteRequest)
 		if err := saveOrder(tx, &order); err != nil {
 			return err
 		}
-		msg, err := s.addSystemMessage(tx, order, "问诊已结束，诊断与用药建议已归档")
+		msg, err := s.addSystemMessage(tx, order, p.UserID, "问诊已结束，诊断与用药建议已归档")
 		if err != nil {
+			return err
+		}
+		if err := upsertReadCursor(tx, order.ID, p.UserID, msg.ID); err != nil {
 			return err
 		}
 		summary, err := s.summary(tx, order.Veterinarian)
@@ -386,7 +417,14 @@ func (s *Service) Complete(p auth.Principal, id int64, req view.CompleteRequest)
 			return err
 		}
 		result = view.Order(order, summary)
-		publish = func() { s.Hub.PublishMessage(order.ID, msg) }
+		participants := orderParticipants(order)
+		statusEvent := orderStatusEvent(order)
+		ownerID := order.OwnerID
+		publish = func() {
+			s.Hub.PublishOrderMessage(order.ID, participants, msg)
+			s.Hub.PublishOrderUpdate(order.ID, participants, statusEvent)
+			s.pushUnread(auth.Principal{UserID: ownerID, Role: domain.RoleOwner})
+		}
 		return nil
 	})
 	if publish != nil {
@@ -487,6 +525,10 @@ func (s *Service) Complain(p auth.Principal, id int64, req view.ComplaintRequest
 }
 
 func (s *Service) Messages(p auth.Principal, orderID int64) ([]view.MessageView, error) {
+	return s.MessagesAfter(p, orderID, 0)
+}
+
+func (s *Service) MessagesAfter(p auth.Principal, orderID int64, afterID int64) ([]view.MessageView, error) {
 	order, err := s.loadOrder(s.DB, orderID)
 	if err != nil {
 		return nil, err
@@ -495,7 +537,11 @@ func (s *Service) Messages(p auth.Principal, orderID int64) ([]view.MessageView,
 		return nil, err
 	}
 	var messages []domain.ConsultationMessage
-	err = s.DB.Preload("Sender").Where("order_id = ?", orderID).Order("created_at asc").Find(&messages).Error
+	q := s.DB.Preload("Sender").Where("order_id = ?", orderID)
+	if afterID > 0 {
+		q = q.Where("id > ?", afterID)
+	}
+	err = q.Order("id asc").Find(&messages).Error
 	if err != nil {
 		return nil, err
 	}
@@ -510,11 +556,25 @@ func (s *Service) SendMessage(p auth.Principal, orderID int64, req view.MessageR
 	if !validMessageType(req.Type) {
 		return view.MessageView{}, biz.New(400, "请求参数格式不正确")
 	}
-	if req.Type == domain.MessageText && (req.Content == nil || strings.TrimSpace(*req.Content) == "") {
-		return view.MessageView{}, biz.New(400, "文字消息不能为空")
-	}
-	if req.Type != domain.MessageText && (req.MediaURL == nil || strings.TrimSpace(*req.MediaURL) == "") {
-		return view.MessageView{}, biz.New(400, "媒体消息必须包含文件地址")
+	hasContent := req.Content != nil && strings.TrimSpace(*req.Content) != ""
+	hasMedia := req.MediaURL != nil && strings.TrimSpace(*req.MediaURL) != ""
+	switch req.Type {
+	case domain.MessageText:
+		if !hasContent {
+			return view.MessageView{}, biz.New(400, "文字消息不能为空")
+		}
+	case domain.MessagePrescription:
+		if !hasContent && !hasMedia {
+			return view.MessageView{}, biz.New(400, "处方/建议内容不能为空")
+		}
+	case domain.MessageSystem:
+		if !hasContent {
+			return view.MessageView{}, biz.New(400, "系统消息不能为空")
+		}
+	default:
+		if !hasMedia {
+			return view.MessageView{}, biz.New(400, "媒体消息必须包含文件地址")
+		}
 	}
 	if req.Content != nil && textutil.RuneLen(*req.Content) > 6000 {
 		return view.MessageView{}, biz.New(400, "content: 长度不能超过6000")
@@ -543,25 +603,284 @@ func (s *Service) SendMessage(p auth.Principal, orderID int64, req view.MessageR
 		if err := tx.First(&sender, p.UserID).Error; err != nil {
 			return err
 		}
+		now := clock.At(clock.Now())
 		msg := domain.ConsultationMessage{
 			OrderID:   order.ID,
 			SenderID:  sender.ID,
+			Sender:    sender,
 			Type:      req.Type,
 			Content:   sanitized,
 			MediaURL:  req.MediaURL,
-			CreatedAt: clock.At(clock.Now()),
+			CreatedAt: now,
 		}
 		if err := tx.Omit("Sender").Create(&msg).Error; err != nil {
 			return err
 		}
+		if err := upsertReadCursor(tx, order.ID, sender.ID, msg.ID); err != nil {
+			return err
+		}
+		order.Touch(now)
+		if err := saveOrder(tx, &order); err != nil {
+			return err
+		}
 		result = view.Message(msg, sender.Nickname)
-		publish = func() { s.Hub.PublishMessage(order.ID, result) }
+		result.ClientMsgID = req.ClientMsgID
+
+		participants := orderParticipants(order)
+		peer := peerPrincipalOf(order, sender.ID)
+		publish = func() {
+			s.Hub.PublishOrderMessage(order.ID, participants, result)
+			if peer.UserID > 0 {
+				s.pushUnread(peer)
+			}
+		}
 		return nil
 	})
 	if publish != nil {
 		publish()
 	}
 	return result, err
+}
+
+// MarkRead 记录当前用户在指定问诊订单的已读水位，并实时通知对端更新已读回执与本端未读总数。
+func (s *Service) MarkRead(p auth.Principal, orderID int64, lastMessageID *int64) (view.ReadReceiptView, error) {
+	var receipt view.ReadReceiptView
+	var publish func()
+	err := s.DB.Transaction(func(tx *gorm.DB) error {
+		order, err := s.loadOrder(tx, orderID)
+		if err != nil {
+			return err
+		}
+		if err := requireParticipant(p, order); err != nil {
+			return err
+		}
+		targetID := int64(0)
+		if lastMessageID != nil && *lastMessageID > 0 {
+			targetID = *lastMessageID
+		} else {
+			var latest domain.ConsultationMessage
+			err := tx.Where("order_id = ?", orderID).Order("id desc").First(&latest).Error
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+			targetID = latest.ID
+		}
+		now := clock.At(clock.Now())
+		finalID, err := upsertReadCursorWithReturn(tx, orderID, p.UserID, targetID, now)
+		if err != nil {
+			return err
+		}
+		receipt = view.ReadReceiptView{
+			OrderID:       orderID,
+			UserID:        p.UserID,
+			LastReadMsgID: finalID,
+			UpdatedAt:     now,
+		}
+		participants := orderParticipants(order)
+		publish = func() {
+			s.Hub.PublishRead(orderID, participants, receipt)
+			s.pushUnread(p)
+		}
+		return nil
+	})
+	if publish != nil {
+		publish()
+	}
+	return receipt, err
+}
+
+// ReadState 获取当前用户在某订单的本人与对端已读水位。
+func (s *Service) ReadState(p auth.Principal, orderID int64) (view.ReadStateView, error) {
+	order, err := s.loadOrder(s.DB, orderID)
+	if err != nil {
+		return view.ReadStateView{}, err
+	}
+	if err := requireParticipant(p, order); err != nil {
+		return view.ReadStateView{}, err
+	}
+	var cursors []domain.ConsultationReadCursor
+	if err := s.DB.Where("order_id = ?", orderID).Find(&cursors).Error; err != nil {
+		return view.ReadStateView{}, err
+	}
+	state := view.ReadStateView{OrderID: orderID}
+	peerID := peerUserIDOf(order, p.UserID)
+	for _, cursor := range cursors {
+		if cursor.UserID == p.UserID {
+			state.MyLastReadMsgID = cursor.LastReadMsgID
+		}
+		if peerID > 0 && cursor.UserID == peerID {
+			state.PeerLastReadMsgID = cursor.LastReadMsgID
+		}
+	}
+	return state, nil
+}
+
+// Conversations 返回当前用户的 IM 问诊会话列表，包含最新消息预览、未读角标与对方已读水位，按最近活跃时间倒序。
+func (s *Service) Conversations(p auth.Principal) ([]view.ConversationView, error) {
+	orders, err := s.loadUserOrders(s.DB, p)
+	if err != nil {
+		return nil, err
+	}
+	if len(orders) == 0 {
+		return []view.ConversationView{}, nil
+	}
+	orderIDs := make([]int64, len(orders))
+	for i, o := range orders {
+		orderIDs[i] = o.ID
+	}
+
+	var allMessages []domain.ConsultationMessage
+	if err := s.DB.Preload("Sender").Where("order_id IN ?", orderIDs).Order("id asc").Find(&allMessages).Error; err != nil {
+		return nil, err
+	}
+	var allCursors []domain.ConsultationReadCursor
+	if err := s.DB.Where("order_id IN ?", orderIDs).Find(&allCursors).Error; err != nil {
+		return nil, err
+	}
+
+	cursorMap := make(map[int64]map[int64]int64, len(orders))
+	for _, c := range allCursors {
+		if cursorMap[c.OrderID] == nil {
+			cursorMap[c.OrderID] = map[int64]int64{}
+		}
+		cursorMap[c.OrderID][c.UserID] = c.LastReadMsgID
+	}
+
+	lastMsgMap := make(map[int64]domain.ConsultationMessage, len(orders))
+	unreadMap := make(map[int64]int64, len(orders))
+	for _, m := range allMessages {
+		lastMsgMap[m.OrderID] = m
+		myCursor := int64(0)
+		if cm := cursorMap[m.OrderID]; cm != nil {
+			myCursor = cm[p.UserID]
+		}
+		if m.ID > myCursor && m.SenderID != p.UserID {
+			unreadMap[m.OrderID]++
+		}
+	}
+
+	items := make([]view.ConversationView, 0, len(orders))
+	for _, order := range orders {
+		peerID, peerName, peerAvatar, peerRole := resolvePeer(order, p)
+		var peerIDPtr *int64
+		if peerID > 0 {
+			idCopy := peerID
+			peerIDPtr = &idCopy
+		}
+		item := view.ConversationView{
+			OrderID:            order.ID,
+			OrderNumber:        order.OrderNumber,
+			OrderStatus:        order.Status,
+			OrderType:          order.Type,
+			PetID:              order.PetID,
+			PetName:            order.Pet.Name,
+			PetBreed:           order.Pet.Breed,
+			PetAvatar:          order.Pet.AvatarURL,
+			PeerUserID:         peerIDPtr,
+			PeerName:           peerName,
+			PeerAvatar:         peerAvatar,
+			PeerRole:           peerRole,
+			LastMessagePreview: defaultConversationPreview(order),
+			UnreadCount:        unreadMap[order.ID],
+			UpdatedAt:          order.UpdatedAt,
+		}
+		if peerID > 0 && cursorMap[order.ID] != nil {
+			item.PeerLastReadMsgID = cursorMap[order.ID][peerID]
+		}
+		if lastMsg, ok := lastMsgMap[order.ID]; ok {
+			mv := view.Message(lastMsg, lastMsg.Sender.Nickname)
+			t := lastMsg.CreatedAt
+			item.LastMessage = &mv
+			item.LastMessagePreview = previewMessage(lastMsg)
+			item.LastMessageAt = &t
+		}
+		items = append(items, item)
+	}
+
+	sort.SliceStable(items, func(i, j int) bool {
+		ti := items[i].UpdatedAt.T
+		if items[i].LastMessageAt != nil {
+			ti = items[i].LastMessageAt.T
+		}
+		tj := items[j].UpdatedAt.T
+		if items[j].LastMessageAt != nil {
+			tj = items[j].LastMessageAt.T
+		}
+		if !ti.Equal(tj) {
+			return ti.After(tj)
+		}
+		return items[i].OrderID > items[j].OrderID
+	})
+	return items, nil
+}
+
+// UnreadSummary 统计当前用户全部问诊会话的未读总数与各订单未读数。
+func (s *Service) UnreadSummary(p auth.Principal) (view.UnreadSummaryView, error) {
+	orders, err := s.loadUserOrders(s.DB, p)
+	if err != nil {
+		return view.UnreadSummaryView{}, err
+	}
+	byOrder := make(map[int64]int64)
+	if len(orders) == 0 {
+		return view.UnreadSummaryView{TotalUnread: 0, ByOrder: byOrder}, nil
+	}
+	orderIDs := make([]int64, len(orders))
+	for i, o := range orders {
+		orderIDs[i] = o.ID
+	}
+
+	var cursors []domain.ConsultationReadCursor
+	if err := s.DB.Where("user_id = ? AND order_id IN ?", p.UserID, orderIDs).Find(&cursors).Error; err != nil {
+		return view.UnreadSummaryView{}, err
+	}
+	cursorMap := make(map[int64]int64, len(cursors))
+	for _, c := range cursors {
+		cursorMap[c.OrderID] = c.LastReadMsgID
+	}
+
+	var messages []domain.ConsultationMessage
+	if err := s.DB.Select("id", "order_id", "sender_id").Where("order_id IN ? AND sender_id <> ?", orderIDs, p.UserID).Find(&messages).Error; err != nil {
+		return view.UnreadSummaryView{}, err
+	}
+
+	var total int64
+	for _, m := range messages {
+		if m.ID > cursorMap[m.OrderID] {
+			byOrder[m.OrderID]++
+			total++
+		}
+	}
+	return view.UnreadSummaryView{
+		TotalUnread: total,
+		ByOrder:     byOrder,
+	}, nil
+}
+
+func (s *Service) pushUnread(p auth.Principal) {
+	if p.UserID <= 0 {
+		return
+	}
+	summary, err := s.UnreadSummary(p)
+	if err == nil {
+		s.Hub.PublishUnreadUpdate(p.UserID, summary)
+	}
+}
+
+func (s *Service) loadUserOrders(db *gorm.DB, p auth.Principal) ([]domain.ConsultationOrder, error) {
+	var orders []domain.ConsultationOrder
+	q := db.Preload("Pet").Preload("Owner").Preload("Veterinarian")
+	switch p.Role {
+	case domain.RoleVet:
+		q = q.Where("veterinarian_id = ?", p.UserID).Order("updated_at desc")
+	case domain.RoleAdmin:
+		q = q.Order("updated_at desc").Limit(100)
+	default:
+		q = q.Where("owner_id = ?", p.UserID).Order("updated_at desc")
+	}
+	if err := q.Find(&orders).Error; err != nil {
+		return nil, err
+	}
+	return orders, nil
 }
 
 func (s *Service) CanSubscribe(p auth.Principal, orderID int64) error {
@@ -617,11 +936,16 @@ func (s *Service) expireOverdue() (int, error) {
 			if err := tx.Create(&coupon).Error; err != nil {
 				return err
 			}
-			msg, err := s.addSystemMessage(tx, order, "订单超时未接单，已全额退款并发放3元优惠券")
+			msg, err := s.addSystemMessage(tx, order, order.OwnerID, "订单超时未接单，已全额退款并发放3元优惠券")
 			if err != nil {
 				return err
 			}
-			publish = func() { s.Hub.PublishMessage(order.ID, msg) }
+			participants := orderParticipants(order)
+			statusEvent := orderStatusEvent(order)
+			publish = func() {
+				s.Hub.PublishOrderMessage(order.ID, participants, msg)
+				s.Hub.PublishOrderUpdate(order.ID, participants, statusEvent)
+			}
 			count++
 			return nil
 		})
@@ -683,11 +1007,16 @@ func (s *Service) expireConsulting() (int, error) {
 			if err := saveOrder(tx, &order); err != nil {
 				return err
 			}
-			msg, err := s.addSystemMessage(tx, order, "问诊时间已结束，会话已自动关闭")
+			msg, err := s.addSystemMessage(tx, order, order.OwnerID, "问诊时间已结束，会话已自动关闭")
 			if err != nil {
 				return err
 			}
-			publish = func() { s.Hub.PublishMessage(order.ID, msg) }
+			participants := orderParticipants(order)
+			statusEvent := orderStatusEvent(order)
+			publish = func() {
+				s.Hub.PublishOrderMessage(order.ID, participants, msg)
+				s.Hub.PublishOrderUpdate(order.ID, participants, statusEvent)
+			}
 			count++
 			return nil
 		})
@@ -828,11 +1157,18 @@ func (s *Service) MapOrders(db *gorm.DB, orders []domain.ConsultationOrder) ([]v
 	return out, nil
 }
 
-func (s *Service) addSystemMessage(tx *gorm.DB, order domain.ConsultationOrder, text string) (view.MessageView, error) {
+func (s *Service) addSystemMessage(tx *gorm.DB, order domain.ConsultationOrder, senderID int64, text string) (view.MessageView, error) {
+	if senderID <= 0 {
+		senderID = order.OwnerID
+	}
+	senderName := order.Owner.Nickname
+	if order.Veterinarian != nil && order.Veterinarian.ID == senderID {
+		senderName = order.Veterinarian.Nickname
+	}
 	contentText := text
 	msg := domain.ConsultationMessage{
 		OrderID:   order.ID,
-		SenderID:  order.OwnerID,
+		SenderID:  senderID,
 		Type:      domain.MessageSystem,
 		Content:   &contentText,
 		CreatedAt: clock.At(clock.Now()),
@@ -840,7 +1176,159 @@ func (s *Service) addSystemMessage(tx *gorm.DB, order domain.ConsultationOrder, 
 	if err := tx.Omit("Sender").Create(&msg).Error; err != nil {
 		return view.MessageView{}, err
 	}
-	return view.Message(msg, order.Owner.Nickname), nil
+	return view.Message(msg, senderName), nil
+}
+
+func upsertReadCursor(tx *gorm.DB, orderID, userID, msgID int64) error {
+	_, err := upsertReadCursorWithReturn(tx, orderID, userID, msgID, clock.At(clock.Now()))
+	return err
+}
+
+func upsertReadCursorWithReturn(tx *gorm.DB, orderID, userID, msgID int64, now clock.WallTime) (int64, error) {
+	if orderID <= 0 || userID <= 0 {
+		return 0, nil
+	}
+	var cursor domain.ConsultationReadCursor
+	err := tx.Where("order_id = ? AND user_id = ?", orderID, userID).First(&cursor).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		cursor = domain.ConsultationReadCursor{
+			OrderID:       orderID,
+			UserID:        userID,
+			LastReadMsgID: msgID,
+			UpdatedAt:     now,
+		}
+		if err := tx.Create(&cursor).Error; err != nil {
+			return 0, err
+		}
+		return cursor.LastReadMsgID, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if msgID > cursor.LastReadMsgID {
+		cursor.LastReadMsgID = msgID
+		cursor.UpdatedAt = now
+		if err := tx.Save(&cursor).Error; err != nil {
+			return 0, err
+		}
+	}
+	return cursor.LastReadMsgID, nil
+}
+
+func orderParticipants(order domain.ConsultationOrder) []int64 {
+	users := []int64{order.OwnerID}
+	if order.VeterinarianID != nil && *order.VeterinarianID > 0 && *order.VeterinarianID != order.OwnerID {
+		users = append(users, *order.VeterinarianID)
+	}
+	return users
+}
+
+func orderStatusEvent(order domain.ConsultationOrder) view.OrderStatusEventView {
+	ev := view.OrderStatusEventView{
+		OrderID:        order.ID,
+		OrderNumber:    order.OrderNumber,
+		Status:         order.Status,
+		VeterinarianID: order.VeterinarianID,
+	}
+	if order.Veterinarian != nil {
+		ev.VeterinarianName = order.Veterinarian.Nickname
+	}
+	return ev
+}
+
+func peerUserIDOf(order domain.ConsultationOrder, currentUserID int64) int64 {
+	if currentUserID == order.OwnerID {
+		if order.VeterinarianID != nil {
+			return *order.VeterinarianID
+		}
+		return 0
+	}
+	if order.VeterinarianID != nil && currentUserID == *order.VeterinarianID {
+		return order.OwnerID
+	}
+	return 0
+}
+
+func peerPrincipalOf(order domain.ConsultationOrder, currentUserID int64) auth.Principal {
+	if currentUserID == order.OwnerID && order.VeterinarianID != nil {
+		return auth.Principal{UserID: *order.VeterinarianID, Role: domain.RoleVet}
+	}
+	if order.VeterinarianID != nil && currentUserID == *order.VeterinarianID {
+		return auth.Principal{UserID: order.OwnerID, Role: domain.RoleOwner}
+	}
+	return auth.Principal{}
+}
+
+func resolvePeer(order domain.ConsultationOrder, p auth.Principal) (int64, string, *string, string) {
+	switch p.Role {
+	case domain.RoleVet:
+		name := order.Owner.Nickname
+		if name == "" {
+			name = "宠物主"
+		}
+		return order.OwnerID, name, order.Owner.AvatarURL, domain.RoleOwner
+	case domain.RoleAdmin:
+		ownerName := order.Owner.Nickname
+		if order.Veterinarian != nil && order.Veterinarian.Nickname != "" {
+			return order.OwnerID, ownerName + " ↔ " + order.Veterinarian.Nickname, order.Owner.AvatarURL, domain.RoleOwner
+		}
+		return order.OwnerID, ownerName + "（待接单）", order.Owner.AvatarURL, domain.RoleOwner
+	default:
+		if order.Veterinarian != nil && order.Veterinarian.ID > 0 {
+			return order.Veterinarian.ID, order.Veterinarian.Nickname, order.Veterinarian.AvatarURL, domain.RoleVet
+		}
+		return 0, "等待匹配在线兽医", nil, domain.RoleVet
+	}
+}
+
+func previewMessage(msg domain.ConsultationMessage) string {
+	text := ""
+	if msg.Content != nil {
+		text = strings.TrimSpace(*msg.Content)
+	}
+	switch msg.Type {
+	case domain.MessageImage:
+		return "[图片]"
+	case domain.MessageAudio:
+		if text != "" {
+			return "[语音] " + text
+		}
+		return "[语音消息]"
+	case domain.MessageVideo:
+		return "[视频]"
+	case domain.MessageFile:
+		if text != "" {
+			return "[文件] " + text
+		}
+		return "[文件]"
+	case domain.MessagePrescription:
+		if text != "" {
+			return "[处方建议] " + truncateRunes(text, 24)
+		}
+		return "[处方建议]"
+	case domain.MessageSystem:
+		return truncateRunes(text, 30)
+	default:
+		if text == "" {
+			return "[消息]"
+		}
+		return truncateRunes(text, 30)
+	}
+}
+
+func defaultConversationPreview(order domain.ConsultationOrder) string {
+	if strings.TrimSpace(order.SymptomDescription) != "" {
+		return "主诉：" + truncateRunes(strings.TrimSpace(order.SymptomDescription), 26)
+	}
+	return "点击进入问诊会话"
+}
+
+func truncateRunes(text string, max int) string {
+	runes := []rune(text)
+	if len(runes) <= max {
+		return text
+	}
+	return string(runes[:max]) + "..."
 }
 
 func saveOrder(tx *gorm.DB, order *domain.ConsultationOrder) error {

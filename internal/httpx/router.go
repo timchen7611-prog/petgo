@@ -87,6 +87,9 @@ func NewEngine(deps Deps) *gin.Engine {
 		Write(c, data, err)
 	})
 	api.GET("/files/*filepath", func(c *gin.Context) { serveUpload(c, deps.UploadDir) })
+	// WebSocket 实时 IM 长连接（同时支持 Header Authorization 与 ?token= 鉴权）
+	api.GET("/im/ws", handleGlobalWS(deps))
+	api.GET("/consultations/:id/ws", handleOrderWS(deps))
 
 	authed := api.Group("")
 	authed.Use(RequireAuth(deps.DB, deps.Tokens))
@@ -340,14 +343,60 @@ func registerConsult(g *gin.RouterGroup, deps Deps) {
 		data, err := deps.Consult.Complain(principal, id, req)
 		Write(c, data, err)
 	})
+	g.GET("/im/conversations", func(c *gin.Context) {
+		principal, _ := Principal(c)
+		data, err := deps.Consult.Conversations(principal)
+		Write(c, data, err)
+	})
+	g.GET("/im/unread-count", func(c *gin.Context) {
+		principal, _ := Principal(c)
+		data, err := deps.Consult.UnreadSummary(principal)
+		Write(c, data, err)
+	})
 	g.GET("/consultations/:id/messages", func(c *gin.Context) {
 		id, err := PathID(c, "id")
 		if err != nil {
 			WriteErr(c, err)
 			return
 		}
+		var afterID int64
+		if raw := strings.TrimSpace(c.Query("afterId")); raw != "" {
+			parsed, parseErr := strconv.ParseInt(raw, 10, 64)
+			if parseErr != nil || parsed < 0 {
+				WriteErr(c, biz.New(400, "请求参数格式不正确"))
+				return
+			}
+			afterID = parsed
+		}
 		principal, _ := Principal(c)
-		data, err := deps.Consult.Messages(principal, id)
+		data, err := deps.Consult.MessagesAfter(principal, id, afterID)
+		Write(c, data, err)
+	})
+	g.POST("/consultations/:id/read", func(c *gin.Context) {
+		id, err := PathID(c, "id")
+		if err != nil {
+			WriteErr(c, err)
+			return
+		}
+		var req view.MarkReadRequest
+		if c.Request.ContentLength > 0 {
+			if err := Bind(c, &req); err != nil {
+				WriteErr(c, err)
+				return
+			}
+		}
+		principal, _ := Principal(c)
+		data, err := deps.Consult.MarkRead(principal, id, req.LastMessageID)
+		Write(c, data, err)
+	})
+	g.GET("/consultations/:id/read-state", func(c *gin.Context) {
+		id, err := PathID(c, "id")
+		if err != nil {
+			WriteErr(c, err)
+			return
+		}
+		principal, _ := Principal(c)
+		data, err := deps.Consult.ReadState(principal, id)
 		Write(c, data, err)
 	})
 	g.POST("/consultations/:id/messages", func(c *gin.Context) {

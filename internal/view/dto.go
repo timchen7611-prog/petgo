@@ -227,27 +227,81 @@ type CancelResult struct {
 }
 
 type MessageView struct {
-	ID         int64          `json:"id"`
-	OrderID    int64          `json:"orderId"`
-	SenderID   int64          `json:"senderId"`
-	SenderName string         `json:"senderName"`
-	Type       string         `json:"type"`
-	Content    *string        `json:"content,omitempty"`
-	MediaURL   *string        `json:"mediaUrl,omitempty"`
-	CreatedAt  clock.WallTime `json:"createdAt"`
+	ID           int64          `json:"id"`
+	OrderID      int64          `json:"orderId"`
+	SenderID     int64          `json:"senderId"`
+	SenderName   string         `json:"senderName"`
+	SenderAvatar *string        `json:"senderAvatar,omitempty"`
+	Type         string         `json:"type"`
+	Content      *string        `json:"content,omitempty"`
+	MediaURL     *string        `json:"mediaUrl,omitempty"`
+	ClientMsgID  *string        `json:"clientMsgId,omitempty"`
+	CreatedAt    clock.WallTime `json:"createdAt"`
 }
 
 func Message(message domain.ConsultationMessage, senderName string) MessageView {
-	return MessageView{
-		ID:         message.ID,
-		OrderID:    message.OrderID,
-		SenderID:   message.SenderID,
-		SenderName: senderName,
-		Type:       message.Type,
-		Content:    message.Content,
-		MediaURL:   message.MediaURL,
-		CreatedAt:  message.CreatedAt,
+	var avatar *string
+	if message.Sender.ID != 0 {
+		avatar = message.Sender.AvatarURL
 	}
+	return MessageView{
+		ID:           message.ID,
+		OrderID:      message.OrderID,
+		SenderID:     message.SenderID,
+		SenderName:   senderName,
+		SenderAvatar: avatar,
+		Type:         message.Type,
+		Content:      message.Content,
+		MediaURL:     message.MediaURL,
+		CreatedAt:    message.CreatedAt,
+	}
+}
+
+type ConversationView struct {
+	OrderID            int64           `json:"orderId"`
+	OrderNumber        string          `json:"orderNumber"`
+	OrderStatus        string          `json:"orderStatus"`
+	OrderType          string          `json:"orderType"`
+	PetID              int64           `json:"petId"`
+	PetName            string          `json:"petName"`
+	PetBreed           *string         `json:"petBreed,omitempty"`
+	PetAvatar          *string         `json:"petAvatar,omitempty"`
+	PeerUserID         *int64          `json:"peerUserId,omitempty"`
+	PeerName           string          `json:"peerName"`
+	PeerAvatar         *string         `json:"peerAvatar,omitempty"`
+	PeerRole           string          `json:"peerRole"`
+	LastMessage        *MessageView    `json:"lastMessage,omitempty"`
+	LastMessagePreview string          `json:"lastMessagePreview"`
+	LastMessageAt      *clock.WallTime `json:"lastMessageAt,omitempty"`
+	UnreadCount        int64           `json:"unreadCount"`
+	PeerLastReadMsgID  int64           `json:"peerLastReadMsgId"`
+	UpdatedAt          clock.WallTime  `json:"updatedAt"`
+}
+
+type UnreadSummaryView struct {
+	TotalUnread int64           `json:"totalUnread"`
+	ByOrder     map[int64]int64 `json:"byOrder"`
+}
+
+type ReadReceiptView struct {
+	OrderID       int64          `json:"orderId"`
+	UserID        int64          `json:"userId"`
+	LastReadMsgID int64          `json:"lastReadMsgId"`
+	UpdatedAt     clock.WallTime `json:"updatedAt"`
+}
+
+type ReadStateView struct {
+	OrderID           int64 `json:"orderId"`
+	MyLastReadMsgID   int64 `json:"myLastReadMsgId"`
+	PeerLastReadMsgID int64 `json:"peerLastReadMsgId"`
+}
+
+type OrderStatusEventView struct {
+	OrderID          int64  `json:"orderId"`
+	OrderNumber      string `json:"orderNumber"`
+	Status           string `json:"status"`
+	VeterinarianID   *int64 `json:"veterinarianId,omitempty"`
+	VeterinarianName string `json:"veterinarianName,omitempty"`
 }
 
 type VetProfileView struct {

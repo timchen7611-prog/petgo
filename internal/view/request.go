@@ -66,9 +66,14 @@ type ComplaintRequest struct {
 }
 
 type MessageRequest struct {
-	Type     string  `json:"type"`
-	Content  *string `json:"content"`
-	MediaURL *string `json:"mediaUrl"`
+	Type        string  `json:"type"`
+	Content     *string `json:"content"`
+	MediaURL    *string `json:"mediaUrl"`
+	ClientMsgID *string `json:"clientMsgId"`
+}
+
+type MarkReadRequest struct {
+	LastMessageID *int64 `json:"lastMessageId"`
 }
 
 type QualificationRequest struct {

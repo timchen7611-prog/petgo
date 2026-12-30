@@ -51,9 +51,14 @@ go run ./cmd/server
 
 `APP_ENV=prod` 不会自动改表。可以先用 `APP_ENV=dev` 连上 MySQL 创建表，再改为 `prod` 启动。生产环境必须设置不同于开发默认值的 `TOKEN_SECRET`。
 
-## 行为边界
+## 实时 IM 与行为边界
 
-支付、微信登录、OCR、银行打款仍是本地模拟，不会产生真实交易。问诊消息的 SSE 只在当前进程内广播。普通问诊 25 元、紧急问诊 35 元；待接单超时全额退款并发放 3 元券。
+- **即时通讯（Go 原生实现）**：
+  - WebSocket 全局连接：`GET /admin-api/im/ws`（支持 `Authorization: Bearer <token>` 与 `?token=` 双鉴权，支持心跳 `ping`/`pong`、上行 `send`/`read` 指令，实时推送 `message`、`read`、`order_update`、`unread_update`）。
+  - WebSocket 单会话连接：`GET /admin-api/consultations/:id/ws`；同时保留原有 SSE 接口 `GET /admin-api/consultations/:id/messages/stream`。
+  - 会话列表与已读未读：`GET /admin-api/im/conversations`、`GET /admin-api/im/unread-count`、`POST /admin-api/consultations/:id/read`、`GET /admin-api/consultations/:id/read-state`。
+  - 支持消息类型：`TEXT`、`IMAGE`、`AUDIO`、`VIDEO`、`FILE`、`PRESCRIPTION`、`SYSTEM`。
+- **行为边界**：支付、微信登录、OCR、银行打款仍是本地模拟，不会产生真实交易。问诊消息的 WebSocket 与 SSE 均在当前进程内广播。普通问诊 25 元、紧急问诊 35 元；待接单超时全额退款并发放 3 元券。
 
 ## 测试
 

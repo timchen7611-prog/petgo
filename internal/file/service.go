@@ -14,7 +14,9 @@ import (
 
 var allowedExtensions = map[string]struct{}{
 	"jpg": {}, "jpeg": {}, "png": {}, "webp": {}, "gif": {}, "pdf": {},
-	"mp4": {}, "mov": {}, "mp3": {}, "wav": {}, "doc": {}, "docx": {},
+	"mp4": {}, "mov": {}, "webm": {},
+	"mp3": {}, "wav": {}, "m4a": {}, "aac": {}, "ogg": {}, "amr": {},
+	"doc": {}, "docx": {}, "xls": {}, "xlsx": {}, "txt": {},
 }
 
 type Service struct {
