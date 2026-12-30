@@ -85,7 +85,15 @@ func TestRealtimeIMWebSocketConversationsAndReadReceipts(t *testing.T) {
 		t.Fatalf("audio type = %v", audioMsg["type"])
 	}
 
-	// 兽医应实时收到 message 与 unread_update
+	// 宠物主与兽医均应实时收到 AUDIO 消息推送（含发送端多端同步回显）
+	ownerAudioEv := readWSEvent(t, ownerWS, "message")
+	var ownerAudioMsg map[string]any
+	if err := json.Unmarshal(ownerAudioEv.Data, &ownerAudioMsg); err != nil {
+		t.Fatal(err)
+	}
+	if ownerAudioMsg["type"] != "AUDIO" {
+		t.Fatalf("owner WS 收到消息类型异常: %v", ownerAudioMsg)
+	}
 	vetMsgEv := readWSEvent(t, vetWS, "message")
 	var receivedMsg map[string]any
 	if err := json.Unmarshal(vetMsgEv.Data, &receivedMsg); err != nil {
