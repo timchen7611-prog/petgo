@@ -43,12 +43,18 @@ func Load() Config {
 		}
 	}
 	scanMS := getenvInt("ORDER_TIMEOUT_SCAN_MS", 30000)
+	autoMigrate := env != "prod"
+	if raw := strings.TrimSpace(os.Getenv("AUTO_MIGRATE")); raw != "" {
+		if parsed, err := strconv.ParseBool(raw); err == nil {
+			autoMigrate = parsed
+		}
+	}
 	return Config{
 		Env:                   env,
-		Port:                  getenv("SERVER_PORT", "8080"),
+		Port:                  getenv("SERVER_PORT", getenv("PORT", "8080")),
 		DBDriver:              driver,
 		DBDSN:                 dsn,
-		AutoMigrate:           env != "prod",
+		AutoMigrate:           autoMigrate,
 		TokenSecret:           getenv("TOKEN_SECRET", DefaultTokenSecret),
 		AccessTokenMinutes:    getenvInt("ACCESS_TOKEN_MINUTES", 120),
 		RefreshTokenDays:      getenvInt("REFRESH_TOKEN_DAYS", 30),

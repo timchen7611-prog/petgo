@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: wangmiao-pet-backend
+    runtime: docker
+    plan: free
+    healthCheckPath: /admin-api/actuator/health
+    envVars:
+      - key: APP_ENV
+        value: dev
+      - key: DB_DRIVER
+        value: sqlite
+      - key: DB_DSN
+        value: file:/app/data/petdb.sqlite?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)
+      - key: UPLOAD_DIR
+        value: /app/uploads
+      - key: ALLOWED_ORIGIN_PATTERNS
+        value: "*"
+      - key: TOKEN_SECRET
+        generateValue: true

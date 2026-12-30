@@ -1,0 +1,12 @@
+{
+  "name": "汪喵铺子 Go 后台",
+  "image": "mcr.microsoft.com/devcontainers/go:1",
+  "forwardPorts": [8080],
+  "portsAttributes": {
+    "8080": {
+      "label": "汪喵铺子 API",
+      "onAutoForward": "openPreview"
+    }
+  },
+  "postCreateCommand": "GOTOOLCHAIN=auto go mod download"
+}

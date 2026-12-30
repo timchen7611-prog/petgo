@@ -57,6 +57,14 @@ func NewEngine(deps Deps) *gin.Engine {
 	engine.Use(cors.New(corsConfig(deps.Origins)))
 	engine.MaxMultipartMemory = 20 << 20
 
+	engine.GET("/", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{
+			"service": "wangmiao-pet-backend",
+			"status":  "UP",
+			"health":  "/admin-api/actuator/health",
+		})
+	})
+
 	api := engine.Group("/admin-api")
 	api.GET("/actuator/health", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"status": "UP"})
