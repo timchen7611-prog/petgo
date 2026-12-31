@@ -3,6 +3,7 @@ package admin
 import (
 	"errors"
 	"strconv"
+	"strings"
 
 	"gorm.io/gorm"
 
@@ -51,8 +52,9 @@ func (s *Service) Statistics() (view.StatisticsView, error) {
 	if err := s.DB.Find(&orders).Error; err != nil {
 		return view.StatisticsView{}, err
 	}
-	var active, completed int64
+	var active, completed, pendingComplaints int64
 	gmv := money.Zero()
+	totalRefund := money.Zero()
 	platform := money.Zero()
 	for _, order := range orders {
 		switch order.Status {
@@ -61,18 +63,29 @@ func (s *Service) Statistics() (view.StatisticsView, error) {
 		case domain.OrderCompleted:
 			completed++
 		}
+		if order.ComplaintStatus != nil && *order.ComplaintStatus == "PENDING" {
+			pendingComplaints++
+		}
 		gmv = gmv.Add(order.PaidAmount)
+		totalRefund = totalRefund.Add(order.RefundAmount)
 		if order.PlatformIncome != nil {
 			platform = platform.Add(*order.PlatformIncome)
 		}
 	}
+	var pendingQuals, pendingWithdraws int64
+	_ = s.DB.Model(&domain.VetProfile{}).Where("qualification_status = ?", domain.AuditPending).Count(&pendingQuals).Error
+	_ = s.DB.Model(&domain.Withdrawal{}).Where("status IN ?", []string{domain.WithdrawalRisk, domain.WithdrawalFinance, domain.WithdrawalPaying}).Count(&pendingWithdraws).Error
 	return view.StatisticsView{
 		TotalUsers:            users,
 		TotalPets:             pets,
 		TotalOrders:           int64(len(orders)),
 		ActiveOrders:          active,
 		CompletedOrders:       completed,
+		PendingQualifications: pendingQuals,
+		PendingWithdrawals:    pendingWithdraws,
+		PendingComplaints:     pendingComplaints,
 		GrossMerchandiseValue: gmv,
+		TotalRefundAmount:     totalRefund,
 		PlatformIncome:        platform,
 	}, nil
 }
@@ -200,6 +213,9 @@ func (s *Service) ReviewWithdrawal(p auth.Principal, id int64, req view.Withdraw
 			if err := tx.Omit("User").Save(&profile).Error; err != nil {
 				return err
 			}
+			if err := consultation.RecordWalletLedger(tx, profile, domain.LedgerWithdrawRefund, item.GrossAmount, "WITHDRAWAL", strconv.FormatInt(item.ID, 10), "提现审核驳回退回余额"); err != nil {
+				return err
+			}
 		} else if item.Status == domain.WithdrawalRisk {
 			item.Status = domain.WithdrawalFinance
 		} else {
@@ -242,6 +258,10 @@ func (s *Service) MarkPaid(p auth.Principal, id int64) (view.WithdrawalView, err
 		if err := record(tx, p.UserID, "MARK_WITHDRAWAL_PAID", "WITHDRAWAL", strconv.FormatInt(id, 10), &detail); err != nil {
 			return err
 		}
+		var profile domain.VetProfile
+		if err := tx.Where("user_id = ?", item.VeterinarianID).First(&profile).Error; err == nil {
+			_ = consultation.RecordWalletLedger(tx, profile, domain.LedgerWithdrawPaid, money.Zero(), "WITHDRAWAL", strconv.FormatInt(id, 10), "提现已打款到账 ¥"+item.NetAmount.StringFixed2())
+		}
 		result = view.Withdrawal(item)
 		return nil
 	})
@@ -252,7 +272,13 @@ func (s *Service) ResolveComplaint(p auth.Principal, orderID int64, refund bool,
 	if textutil.RuneLen(remark) > 1000 {
 		return view.OrderView{}, biz.New(400, "remark: 长度不能超过1000")
 	}
+	cleanRemark := strings.TrimSpace(remark)
+	if cleanRemark == "" {
+		cleanRemark = "已人工处理"
+	}
 	var result view.OrderView
+	var notifyOrder domain.ConsultationOrder
+	var notifyMsg string
 	err := s.DB.Transaction(func(tx *gorm.DB) error {
 		order, err := s.Consult.LockOrder(tx, orderID)
 		if err != nil {
@@ -261,26 +287,46 @@ func (s *Service) ResolveComplaint(p auth.Principal, orderID int64, refund bool,
 		if order.ComplaintContent == nil {
 			return biz.New(409, "订单没有待处理投诉")
 		}
+		if order.ComplaintStatus != nil && strings.HasPrefix(*order.ComplaintStatus, "RESOLVED_") {
+			return biz.New(409, "该投诉已处理结案，请勿重复操作")
+		}
+		now := clock.At(clock.Now())
 		status := "RESOLVED_REJECTED"
 		if refund {
 			status = "RESOLVED_REFUND"
-			order.RefundAmount = order.PaidAmount
-			order.SetStatus(domain.OrderRefunded, clock.At(clock.Now()))
+			refundOrder, err := s.Consult.RefundForComplaint(tx, &order, "投诉核实退款："+cleanRemark)
+			if err != nil {
+				return err
+			}
+			order.SetStatus(domain.OrderRefunded, now)
+			notifyMsg = "投诉处理结果：已同意退款并结案（金额 ¥" + order.RefundAmount.StringFixed2()
+			if refundOrder.OutRefundNo != "" {
+				notifyMsg += "，退款单号 " + refundOrder.OutRefundNo
+			}
+			notifyMsg += "），备注：" + cleanRemark
+		} else {
+			notifyMsg = "投诉处理结果：已驳回投诉，备注：" + cleanRemark
 		}
 		order.ComplaintStatus = &status
+		order.ComplaintRemark = &cleanRemark
+		order.ComplaintResolvedAt = &now
 		if err := tx.Omit("Owner", "Pet", "Veterinarian").Save(&order).Error; err != nil {
 			return err
 		}
-		if err := record(tx, p.UserID, "RESOLVE_COMPLAINT", "ORDER", strconv.FormatInt(orderID, 10), &remark); err != nil {
+		if err := record(tx, p.UserID, "RESOLVE_COMPLAINT", "ORDER", strconv.FormatInt(orderID, 10), &cleanRemark); err != nil {
 			return err
 		}
 		summary, err := s.Consult.Summary(tx, order.Veterinarian)
 		if err != nil {
 			return err
 		}
+		notifyOrder = order
 		result = view.Order(order, summary)
 		return nil
 	})
+	if err == nil && notifyOrder.ID > 0 {
+		s.Consult.NotifyComplaintResolved(notifyOrder, notifyMsg)
+	}
 	return result, err
 }
 

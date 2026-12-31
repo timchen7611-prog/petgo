@@ -2,10 +2,12 @@ package veterinarian
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"wangmiao/pet-backend/internal/auth"
 	"wangmiao/pet-backend/internal/biz"
@@ -185,22 +187,18 @@ func (s *Service) Earnings(p auth.Principal, period string) (view.EarningsView, 
 }
 
 func (s *Service) RequestWithdrawal(p auth.Principal, req view.WithdrawalRequest) (view.WithdrawalView, error) {
+	if p.Role != domain.RoleVet {
+		return view.WithdrawalView{}, biz.New(403, "当前角色不是兽医")
+	}
 	if strings.TrimSpace(req.BankAccount) == "" {
 		return view.WithdrawalView{}, biz.New(400, "bankAccount: 不能为空")
 	}
 	if textutil.RuneLen(req.BankAccount) > 100 {
 		return view.WithdrawalView{}, biz.New(400, "bankAccount: 长度不能超过100")
 	}
-	profile, err := s.requireProfile(p)
-	if err != nil {
-		return view.WithdrawalView{}, err
-	}
 	amount := req.Amount.Round2()
 	if amount.Cmp(money.Must("200.00")) < 0 {
 		return view.WithdrawalView{}, biz.New(400, "最低提现金额为200元")
-	}
-	if amount.Cmp(profile.AvailableBalance) > 0 {
-		return view.WithdrawalView{}, biz.New(400, "可提现余额不足")
 	}
 	masked, err := MaskBankAccount(req.BankAccount)
 	if err != nil {
@@ -208,29 +206,64 @@ func (s *Service) RequestWithdrawal(p auth.Principal, req view.WithdrawalRequest
 	}
 	fee, tax, net := Breakdown(amount.Decimal())
 	now := clock.At(clock.Now())
-	item := domain.Withdrawal{
-		VeterinarianID:    profile.UserID,
-		Veterinarian:      profile.User,
-		GrossAmount:       amount,
-		HandlingFee:       ToMoney(fee),
-		IncomeTax:         ToMoney(tax),
-		NetAmount:         ToMoney(net),
-		Status:            domain.WithdrawalRisk,
-		BankAccountMasked: masked,
-		CreatedAt:         now,
-		UpdatedAt:         now,
-	}
+	var item domain.Withdrawal
 	err = s.DB.Transaction(func(tx *gorm.DB) error {
+		q := tx.Preload("User")
+		if s.Consult != nil && s.Consult.Driver == "mysql" {
+			q = q.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		var profile domain.VetProfile
+		findErr := q.Where("user_id = ?", p.UserID).First(&profile).Error
+		if errors.Is(findErr, gorm.ErrRecordNotFound) {
+			return biz.New(404, "兽医档案不存在，请先提交资质")
+		}
+		if findErr != nil {
+			return findErr
+		}
+		if amount.Cmp(profile.AvailableBalance) > 0 {
+			return biz.New(400, "可提现余额不足")
+		}
+		item = domain.Withdrawal{
+			VeterinarianID:    profile.UserID,
+			Veterinarian:      profile.User,
+			GrossAmount:       amount,
+			HandlingFee:       ToMoney(fee),
+			IncomeTax:         ToMoney(tax),
+			NetAmount:         ToMoney(net),
+			Status:            domain.WithdrawalRisk,
+			BankAccountMasked: masked,
+			CreatedAt:         now,
+			UpdatedAt:         now,
+		}
 		profile.AvailableBalance = profile.AvailableBalance.Sub(amount)
 		if err := tx.Omit("User").Save(&profile).Error; err != nil {
 			return err
 		}
-		return tx.Omit("Veterinarian").Create(&item).Error
+		if err := tx.Omit("Veterinarian").Create(&item).Error; err != nil {
+			return err
+		}
+		return consultation.RecordWalletLedger(tx, profile, domain.LedgerWithdrawFreeze, money.FromDecimal(amount.Decimal().Neg()), "WITHDRAWAL", strconv.FormatInt(item.ID, 10), "申请提现冻结余额")
 	})
 	if err != nil {
 		return view.WithdrawalView{}, err
 	}
 	return view.Withdrawal(item), nil
+}
+
+// Ledgers 查询当前兽医的钱包收支流水明细。
+func (s *Service) Ledgers(p auth.Principal) ([]view.WalletLedgerView, error) {
+	if _, err := s.requireProfile(p); err != nil {
+		return nil, err
+	}
+	var items []domain.WalletLedger
+	if err := s.DB.Where("veterinarian_id = ?", p.UserID).Order("id desc").Limit(200).Find(&items).Error; err != nil {
+		return nil, err
+	}
+	out := make([]view.WalletLedgerView, 0, len(items))
+	for _, item := range items {
+		out = append(out, view.WalletLedger(item))
+	}
+	return out, nil
 }
 
 func (s *Service) Withdrawals(p auth.Principal) ([]view.WithdrawalView, error) {

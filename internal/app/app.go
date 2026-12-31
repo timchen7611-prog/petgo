@@ -19,6 +19,7 @@ import (
 	"wangmiao/pet-backend/internal/seed"
 	"wangmiao/pet-backend/internal/user"
 	"wangmiao/pet-backend/internal/veterinarian"
+	"wangmiao/pet-backend/internal/wxpay"
 )
 
 type App struct {
@@ -37,6 +38,24 @@ func New(cfg config.Config, database *gorm.DB) (*App, error) {
 	authSvc.SetWechat(cfg.WechatAppID, cfg.WechatAppSecret, cfg.WechatMockLogin)
 	hub := consultation.NewHub()
 	consult := consultation.New(database, cfg.DBDriver, cfg.PlatformFeeRate, hub)
+	wxPayClient, err := wxpay.New(wxpay.Config{
+		Mode:            cfg.WechatPayMode,
+		AppID:           cfg.WechatAppID,
+		MchID:           cfg.WechatPayMchID,
+		SerialNo:        cfg.WechatPaySerialNo,
+		APIv3Key:        cfg.WechatPayAPIv3Key,
+		PrivateKeyPEM:   cfg.WechatPayPrivateKey,
+		PrivateKeyPath:  cfg.WechatPayPrivateKeyPath,
+		PlatformKeyID:   cfg.WechatPayPlatformKeyID,
+		PlatformPubPEM:  cfg.WechatPayPlatformPubKey,
+		PlatformPubPath: cfg.WechatPayPlatformPubPath,
+		NotifyURL:       cfg.WechatPayNotifyURL,
+		RefundNotifyURL: cfg.WechatPayRefundNotifyURL,
+	})
+	if err != nil {
+		return nil, err
+	}
+	consult.SetWxPay(wxPayClient)
 	application := &App{
 		Config:  cfg,
 		DB:      database,

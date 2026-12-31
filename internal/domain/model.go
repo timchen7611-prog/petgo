@@ -46,6 +46,34 @@ const (
 	MessageFile         = "FILE"
 	MessagePrescription = "PRESCRIPTION"
 	MessageSystem       = "SYSTEM"
+
+	PayChannelWechat     = "WECHAT"
+	PayChannelMock       = "MOCK"
+	PayChannelCouponFree = "COUPON_FREE"
+
+	PayStatusUnpaid   = "UNPAID"
+	PayStatusPrepay   = "PREPAY"
+	PayStatusPaid     = "PAID"
+	PayStatusRefunded = "REFUNDED"
+	PayStatusClosed   = "CLOSED"
+
+	RefundStatusNone       = "NONE"
+	RefundStatusProcessing = "PROCESSING"
+	RefundStatusSuccess    = "SUCCESS"
+	RefundStatusFailed     = "FAILED"
+
+	SettlementNone     = "NONE"
+	SettlementPending  = "PENDING"
+	SettlementSettled  = "SETTLED"
+	SettlementReversed = "REVERSED"
+
+	LedgerPendingIn      = "PENDING_IN"
+	LedgerPendingOut     = "PENDING_OUT"
+	LedgerAvailableIn    = "AVAILABLE_IN"
+	LedgerReversal       = "REVERSAL"
+	LedgerWithdrawFreeze = "WITHDRAW_FREEZE"
+	LedgerWithdrawRefund = "WITHDRAW_REFUND"
+	LedgerWithdrawPaid   = "WITHDRAW_PAID"
 )
 
 type RoleInfo struct {
@@ -202,26 +230,44 @@ type ConsultationOrder struct {
 	Medication         *string         `gorm:"size:2000"`
 	ClinicExamination  *string         `gorm:"column:clinic_examination;size:2000"`
 	MediaURLs          *string         `gorm:"column:media_urls;size:4000"`
-	Amount             money.Money     `gorm:"type:decimal(10,2);not null"`
-	PaidAmount         money.Money     `gorm:"column:paid_amount;type:decimal(10,2);not null"`
-	RefundAmount       money.Money     `gorm:"column:refund_amount;type:decimal(10,2);not null"`
-	PlatformIncome     *money.Money    `gorm:"column:platform_income;type:decimal(10,2)"`
-	VeterinarianIncome *money.Money    `gorm:"column:veterinarian_income;type:decimal(10,2)"`
-	PaymentNumber      *string         `gorm:"column:payment_number"`
-	CandidateVetIds    string          `gorm:"column:candidate_vet_ids;size:1000"`
-	RejectedVetIds     string          `gorm:"column:rejected_vet_ids;size:1000"`
-	MatchDeadline      *clock.WallTime `gorm:"column:match_deadline;autoCreateTime:false"`
-	AcceptedAt         *clock.WallTime `gorm:"column:accepted_at;autoCreateTime:false"`
-	ConsultationEndsAt *clock.WallTime `gorm:"column:consultation_ends_at;autoCreateTime:false"`
-	CompletedAt        *clock.WallTime `gorm:"column:completed_at;autoCreateTime:false"`
-	CreatedAt          clock.WallTime  `gorm:"column:created_at;autoCreateTime:false"`
-	UpdatedAt          clock.WallTime  `gorm:"column:updated_at;autoUpdateTime:false"`
-	Diagnosis          *string         `gorm:"size:3000"`
-	MedicationAdvice   *string         `gorm:"column:medication_advice;size:3000"`
-	Rating             *int
-	ReviewComment      *string `gorm:"column:review_comment;size:2000"`
-	ComplaintContent   *string `gorm:"column:complaint_content;size:2000"`
-	ComplaintStatus    *string `gorm:"column:complaint_status"`
+	Amount              money.Money     `gorm:"type:decimal(10,2);not null"`
+	CouponID            *int64          `gorm:"column:coupon_id"`
+	CouponDiscount      money.Money     `gorm:"column:coupon_discount;type:decimal(10,2);not null"`
+	PaidAmount          money.Money     `gorm:"column:paid_amount;type:decimal(10,2);not null"`
+	RefundAmount        money.Money     `gorm:"column:refund_amount;type:decimal(10,2);not null"`
+	PlatformIncome      *money.Money    `gorm:"column:platform_income;type:decimal(10,2)"`
+	VeterinarianIncome  *money.Money    `gorm:"column:veterinarian_income;type:decimal(10,2)"`
+	PaymentNumber       *string         `gorm:"column:payment_number;size:64"`
+	PaymentChannel      *string         `gorm:"column:payment_channel;size:32"`
+	PaymentStatus       string          `gorm:"column:payment_status;size:32;not null;default:'UNPAID'"`
+	WxOutTradeNo        *string         `gorm:"column:wx_out_trade_no;size:64;index"`
+	WxTransactionID     *string         `gorm:"column:wx_transaction_id;size:64"`
+	PaidAt              *clock.WallTime `gorm:"column:paid_at;autoCreateTime:false"`
+	PaymentDeadline     *clock.WallTime `gorm:"column:payment_deadline;autoCreateTime:false"`
+	RefundNumber        *string         `gorm:"column:refund_number;size:64"`
+	WxRefundID          *string         `gorm:"column:wx_refund_id;size:64"`
+	RefundStatus        *string         `gorm:"column:refund_status;size:32"`
+	RefundReason        *string         `gorm:"column:refund_reason;size:255"`
+	RefundedAt          *clock.WallTime `gorm:"column:refunded_at;autoCreateTime:false"`
+	SettlementStatus    *string         `gorm:"column:settlement_status;size:32"`
+	CandidateVetIds     string          `gorm:"column:candidate_vet_ids;size:1000"`
+	RejectedVetIds      string          `gorm:"column:rejected_vet_ids;size:1000"`
+	MatchDeadline       *clock.WallTime `gorm:"column:match_deadline;autoCreateTime:false"`
+	AcceptedAt          *clock.WallTime `gorm:"column:accepted_at;autoCreateTime:false"`
+	ConsultationEndsAt  *clock.WallTime `gorm:"column:consultation_ends_at;autoCreateTime:false"`
+	CompletedAt         *clock.WallTime `gorm:"column:completed_at;autoCreateTime:false"`
+	CancelledAt         *clock.WallTime `gorm:"column:cancelled_at;autoCreateTime:false"`
+	CancelReason        *string         `gorm:"column:cancel_reason;size:500"`
+	CreatedAt           clock.WallTime  `gorm:"column:created_at;autoCreateTime:false"`
+	UpdatedAt           clock.WallTime  `gorm:"column:updated_at;autoUpdateTime:false"`
+	Diagnosis           *string         `gorm:"size:3000"`
+	MedicationAdvice    *string         `gorm:"column:medication_advice;size:3000"`
+	Rating              *int
+	ReviewComment       *string         `gorm:"column:review_comment;size:2000"`
+	ComplaintContent    *string         `gorm:"column:complaint_content;size:2000"`
+	ComplaintStatus     *string         `gorm:"column:complaint_status;size:32"`
+	ComplaintRemark     *string         `gorm:"column:complaint_remark;size:1000"`
+	ComplaintResolvedAt *clock.WallTime `gorm:"column:complaint_resolved_at;autoCreateTime:false"`
 }
 
 func (ConsultationOrder) TableName() string { return "wm_consultation_order" }
@@ -295,3 +341,66 @@ type AuditLog struct {
 }
 
 func (AuditLog) TableName() string { return "wm_audit_log" }
+
+type PaymentOrder struct {
+	ID            int64           `gorm:"primaryKey;autoIncrement"`
+	OrderID       int64           `gorm:"column:order_id;not null;index"`
+	OrderNumber   string          `gorm:"column:order_number;size:40;not null"`
+	UserID        int64           `gorm:"column:user_id;not null;index"`
+	OutTradeNo    string          `gorm:"column:out_trade_no;size:64;uniqueIndex;not null"`
+	Channel       string          `gorm:"column:channel;size:32;not null"`
+	Status        string          `gorm:"column:status;size:32;not null;index"`
+	Amount        money.Money     `gorm:"column:amount;type:decimal(10,2);not null"`
+	CouponID      *int64          `gorm:"column:coupon_id"`
+	Discount      money.Money     `gorm:"column:discount;type:decimal(10,2);not null"`
+	PayableAmount money.Money     `gorm:"column:payable_amount;type:decimal(10,2);not null"`
+	PrepayID      *string         `gorm:"column:prepay_id;size:128"`
+	TransactionID *string         `gorm:"column:transaction_id;size:64"`
+	OpenID        *string         `gorm:"column:open_id;size:64"`
+	Mock          bool            `gorm:"column:mock;not null;default:false"`
+	NotifyRaw     *string         `gorm:"column:notify_raw;size:2000"`
+	PaidAt        *clock.WallTime `gorm:"column:paid_at;autoCreateTime:false"`
+	ClosedAt      *clock.WallTime `gorm:"column:closed_at;autoCreateTime:false"`
+	CreatedAt     clock.WallTime  `gorm:"column:created_at;autoCreateTime:false"`
+	UpdatedAt     clock.WallTime  `gorm:"column:updated_at;autoUpdateTime:false"`
+}
+
+func (PaymentOrder) TableName() string { return "wm_payment_order" }
+
+type RefundOrder struct {
+	ID            int64           `gorm:"primaryKey;autoIncrement"`
+	OrderID       int64           `gorm:"column:order_id;not null;index"`
+	OrderNumber   string          `gorm:"column:order_number;size:40;not null"`
+	UserID        int64           `gorm:"column:user_id;not null;index"`
+	OutTradeNo    string          `gorm:"column:out_trade_no;size:64"`
+	TransactionID *string         `gorm:"column:transaction_id;size:64"`
+	OutRefundNo   string          `gorm:"column:out_refund_no;size:64;uniqueIndex;not null"`
+	WxRefundID    *string         `gorm:"column:wx_refund_id;size:64"`
+	Channel       string          `gorm:"column:channel;size:32;not null"`
+	Status        string          `gorm:"column:status;size:32;not null;index"`
+	RefundAmount  money.Money     `gorm:"column:refund_amount;type:decimal(10,2);not null"`
+	HandlingFee   money.Money     `gorm:"column:handling_fee;type:decimal(10,2);not null"`
+	Reason        string          `gorm:"column:reason;size:255"`
+	Mock          bool            `gorm:"column:mock;not null;default:false"`
+	NotifyRaw     *string         `gorm:"column:notify_raw;size:2000"`
+	RefundedAt    *clock.WallTime `gorm:"column:refunded_at;autoCreateTime:false"`
+	CreatedAt     clock.WallTime  `gorm:"column:created_at;autoCreateTime:false"`
+	UpdatedAt     clock.WallTime  `gorm:"column:updated_at;autoUpdateTime:false"`
+}
+
+func (RefundOrder) TableName() string { return "wm_refund_order" }
+
+type WalletLedger struct {
+	ID               int64          `gorm:"primaryKey;autoIncrement"`
+	VeterinarianID   int64          `gorm:"column:veterinarian_id;not null;index"`
+	Type             string         `gorm:"column:type;size:32;not null;index"`
+	Amount           money.Money    `gorm:"column:amount;type:decimal(12,2);not null"`
+	PendingAfter     money.Money    `gorm:"column:pending_after;type:decimal(12,2);not null"`
+	AvailableAfter   money.Money    `gorm:"column:available_after;type:decimal(12,2);not null"`
+	RelatedType      string         `gorm:"column:related_type;size:32"`
+	RelatedID        string         `gorm:"column:related_id;size:64"`
+	Remark           string         `gorm:"column:remark;size:255"`
+	CreatedAt        clock.WallTime `gorm:"column:created_at;autoCreateTime:false"`
+}
+
+func (WalletLedger) TableName() string { return "wm_wallet_ledger" }

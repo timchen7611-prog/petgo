@@ -47,12 +47,28 @@ type PetRequest struct {
 type CreateConsultationRequest struct {
 	PetID              int64    `json:"petId"`
 	Type               string   `json:"type"`
+	CouponID           *int64   `json:"couponId"`
 	SymptomTags        []string `json:"symptomTags"`
 	SymptomDescription string   `json:"symptomDescription"`
 	SymptomDuration    *string  `json:"symptomDuration"`
 	Medication         *string  `json:"medication"`
 	ClinicExamination  *string  `json:"clinicExamination"`
 	MediaURLs          []string `json:"mediaUrls"`
+}
+
+type PayOrderRequest struct {
+	OrderID     int64  `json:"orderId"`
+	Channel     string `json:"channel"`
+	Code        string `json:"code"`
+	ConfirmMock bool   `json:"confirmMock"`
+}
+
+type SyncPaymentRequest struct {
+	ConfirmMock bool `json:"confirmMock"`
+}
+
+type CancelOrderRequest struct {
+	Reason *string `json:"reason"`
 }
 
 type CompleteRequest struct {

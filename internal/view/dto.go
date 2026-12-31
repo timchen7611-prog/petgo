@@ -47,6 +47,7 @@ type ProfileView struct {
 	Avatar           *string  `json:"avatar,omitempty"`
 	RealName         *string  `json:"realName,omitempty"`
 	EmergencyContact *string  `json:"emergencyContact,omitempty"`
+	WxBound          bool     `json:"wxBound"`
 	Roles            []string `json:"roles"`
 }
 
@@ -59,6 +60,7 @@ func Profile(user domain.User) ProfileView {
 	if ids == nil {
 		ids = []string{}
 	}
+	wxBound := user.WxOpenID != nil && *user.WxOpenID != ""
 	return ProfileView{
 		ID:               user.ID,
 		Username:         user.Username,
@@ -67,6 +69,7 @@ func Profile(user domain.User) ProfileView {
 		Avatar:           user.AvatarURL,
 		RealName:         user.RealName,
 		EmergencyContact: user.EmergencyContact,
+		WxBound:          wxBound,
 		Roles:            ids,
 	}
 }
@@ -152,32 +155,54 @@ type VetSummary struct {
 }
 
 type OrderView struct {
-	ID                 int64           `json:"id"`
-	OrderNumber        string          `json:"orderNumber"`
-	Status             string          `json:"status"`
-	Type               string          `json:"type"`
-	Amount             money.Money     `json:"amount"`
-	PaidAmount         money.Money     `json:"paidAmount"`
-	RefundAmount       money.Money     `json:"refundAmount"`
-	Pet                PetView         `json:"pet"`
-	Veterinarian       *VetSummary     `json:"veterinarian,omitempty"`
-	SymptomTags        []string        `json:"symptomTags"`
-	SymptomDescription string          `json:"symptomDescription"`
-	SymptomDuration    *string         `json:"symptomDuration,omitempty"`
-	Medication         *string         `json:"medication,omitempty"`
-	ClinicExamination  *string         `json:"clinicExamination,omitempty"`
-	MediaURLs          []string        `json:"mediaUrls"`
-	MatchDeadline      *clock.WallTime `json:"matchDeadline,omitempty"`
-	AcceptedAt         *clock.WallTime `json:"acceptedAt,omitempty"`
-	ConsultationEndsAt *clock.WallTime `json:"consultationEndsAt,omitempty"`
-	CompletedAt        *clock.WallTime `json:"completedAt,omitempty"`
-	Diagnosis          *string         `json:"diagnosis,omitempty"`
-	MedicationAdvice   *string         `json:"medicationAdvice,omitempty"`
-	Rating             *int            `json:"rating,omitempty"`
-	ReviewComment      *string         `json:"reviewComment,omitempty"`
-	ComplaintContent   *string         `json:"complaintContent,omitempty"`
-	ComplaintStatus    *string         `json:"complaintStatus,omitempty"`
-	CreatedAt          clock.WallTime  `json:"createdAt"`
+	ID                  int64           `json:"id"`
+	OrderNumber         string          `json:"orderNumber"`
+	Status              string          `json:"status"`
+	Type                string          `json:"type"`
+	Amount              money.Money     `json:"amount"`
+	CouponID            *int64          `json:"couponId,omitempty"`
+	CouponDiscount      money.Money     `json:"couponDiscount"`
+	PayableAmount       money.Money     `json:"payableAmount"`
+	PaidAmount          money.Money     `json:"paidAmount"`
+	RefundAmount        money.Money     `json:"refundAmount"`
+	VeterinarianIncome  *money.Money    `json:"veterinarianIncome,omitempty"`
+	PlatformIncome      *money.Money    `json:"platformIncome,omitempty"`
+	PaymentChannel      *string         `json:"paymentChannel,omitempty"`
+	PaymentStatus       string          `json:"paymentStatus"`
+	PaymentNumber       *string         `json:"paymentNumber,omitempty"`
+	WxOutTradeNo        *string         `json:"wxOutTradeNo,omitempty"`
+	WxTransactionID     *string         `json:"wxTransactionId,omitempty"`
+	PaidAt              *clock.WallTime `json:"paidAt,omitempty"`
+	PaymentDeadline     *clock.WallTime `json:"paymentDeadline,omitempty"`
+	RefundNumber        *string         `json:"refundNumber,omitempty"`
+	WxRefundID          *string         `json:"wxRefundId,omitempty"`
+	RefundStatus        *string         `json:"refundStatus,omitempty"`
+	RefundReason        *string         `json:"refundReason,omitempty"`
+	RefundedAt          *clock.WallTime `json:"refundedAt,omitempty"`
+	SettlementStatus    *string         `json:"settlementStatus,omitempty"`
+	Pet                 PetView         `json:"pet"`
+	Veterinarian        *VetSummary     `json:"veterinarian,omitempty"`
+	SymptomTags         []string        `json:"symptomTags"`
+	SymptomDescription  string          `json:"symptomDescription"`
+	SymptomDuration     *string         `json:"symptomDuration,omitempty"`
+	Medication          *string         `json:"medication,omitempty"`
+	ClinicExamination   *string         `json:"clinicExamination,omitempty"`
+	MediaURLs           []string        `json:"mediaUrls"`
+	MatchDeadline       *clock.WallTime `json:"matchDeadline,omitempty"`
+	AcceptedAt          *clock.WallTime `json:"acceptedAt,omitempty"`
+	ConsultationEndsAt  *clock.WallTime `json:"consultationEndsAt,omitempty"`
+	CompletedAt         *clock.WallTime `json:"completedAt,omitempty"`
+	CancelledAt         *clock.WallTime `json:"cancelledAt,omitempty"`
+	CancelReason        *string         `json:"cancelReason,omitempty"`
+	Diagnosis           *string         `json:"diagnosis,omitempty"`
+	MedicationAdvice    *string         `json:"medicationAdvice,omitempty"`
+	Rating              *int            `json:"rating,omitempty"`
+	ReviewComment       *string         `json:"reviewComment,omitempty"`
+	ComplaintContent    *string         `json:"complaintContent,omitempty"`
+	ComplaintStatus     *string         `json:"complaintStatus,omitempty"`
+	ComplaintRemark     *string         `json:"complaintRemark,omitempty"`
+	ComplaintResolvedAt *clock.WallTime `json:"complaintResolvedAt,omitempty"`
+	CreatedAt           clock.WallTime  `json:"createdAt"`
 }
 
 func Order(order domain.ConsultationOrder, vet *VetSummary) OrderView {
@@ -186,46 +211,202 @@ func Order(order domain.ConsultationOrder, vet *VetSummary) OrderView {
 	if order.MediaURLs != nil {
 		media = textutil.SplitLines(*order.MediaURLs)
 	}
+	payable := order.Amount.Sub(order.CouponDiscount).MaxZero()
+	payStatus := order.PaymentStatus
+	if payStatus == "" {
+		if !order.PaidAmount.IsZero() {
+			payStatus = domain.PayStatusPaid
+		} else {
+			payStatus = domain.PayStatusUnpaid
+		}
+	}
 	return OrderView{
-		ID:                 order.ID,
-		OrderNumber:        order.OrderNumber,
-		Status:             order.Status,
-		Type:               order.Type,
-		Amount:             order.Amount,
-		PaidAmount:         order.PaidAmount,
-		RefundAmount:       order.RefundAmount,
-		Pet:                Pet(order.Pet),
-		Veterinarian:       vet,
-		SymptomTags:        tags,
-		SymptomDescription: order.SymptomDescription,
-		SymptomDuration:    order.SymptomDuration,
-		Medication:         order.Medication,
-		ClinicExamination:  order.ClinicExamination,
-		MediaURLs:          media,
-		MatchDeadline:      order.MatchDeadline,
-		AcceptedAt:         order.AcceptedAt,
-		ConsultationEndsAt: order.ConsultationEndsAt,
-		CompletedAt:        order.CompletedAt,
-		Diagnosis:          order.Diagnosis,
-		MedicationAdvice:   order.MedicationAdvice,
-		Rating:             order.Rating,
-		ReviewComment:      order.ReviewComment,
-		ComplaintContent:   order.ComplaintContent,
-		ComplaintStatus:    order.ComplaintStatus,
-		CreatedAt:          order.CreatedAt,
+		ID:                  order.ID,
+		OrderNumber:         order.OrderNumber,
+		Status:              order.Status,
+		Type:                order.Type,
+		Amount:              order.Amount,
+		CouponID:            order.CouponID,
+		CouponDiscount:      order.CouponDiscount,
+		PayableAmount:       payable,
+		PaidAmount:          order.PaidAmount,
+		RefundAmount:        order.RefundAmount,
+		VeterinarianIncome:  order.VeterinarianIncome,
+		PlatformIncome:      order.PlatformIncome,
+		PaymentChannel:      order.PaymentChannel,
+		PaymentStatus:       payStatus,
+		PaymentNumber:       order.PaymentNumber,
+		WxOutTradeNo:        order.WxOutTradeNo,
+		WxTransactionID:     order.WxTransactionID,
+		PaidAt:              order.PaidAt,
+		PaymentDeadline:     order.PaymentDeadline,
+		RefundNumber:        order.RefundNumber,
+		WxRefundID:          order.WxRefundID,
+		RefundStatus:        order.RefundStatus,
+		RefundReason:        order.RefundReason,
+		RefundedAt:          order.RefundedAt,
+		SettlementStatus:    order.SettlementStatus,
+		Pet:                 Pet(order.Pet),
+		Veterinarian:        vet,
+		SymptomTags:         tags,
+		SymptomDescription:  order.SymptomDescription,
+		SymptomDuration:     order.SymptomDuration,
+		Medication:          order.Medication,
+		ClinicExamination:   order.ClinicExamination,
+		MediaURLs:           media,
+		MatchDeadline:       order.MatchDeadline,
+		AcceptedAt:          order.AcceptedAt,
+		ConsultationEndsAt:  order.ConsultationEndsAt,
+		CompletedAt:         order.CompletedAt,
+		CancelledAt:         order.CancelledAt,
+		CancelReason:        order.CancelReason,
+		Diagnosis:           order.Diagnosis,
+		MedicationAdvice:    order.MedicationAdvice,
+		Rating:              order.Rating,
+		ReviewComment:       order.ReviewComment,
+		ComplaintContent:    order.ComplaintContent,
+		ComplaintStatus:     order.ComplaintStatus,
+		ComplaintRemark:     order.ComplaintRemark,
+		ComplaintResolvedAt: order.ComplaintResolvedAt,
+		CreatedAt:           order.CreatedAt,
 	}
 }
 
+type WxPayParams struct {
+	TimeStamp string `json:"timeStamp"`
+	NonceStr  string `json:"nonceStr"`
+	Package   string `json:"package"`
+	SignType  string `json:"signType"`
+	PaySign   string `json:"paySign"`
+}
+
 type PaymentResult struct {
-	PaymentNumber            string  `json:"paymentNumber"`
-	Status                   string  `json:"status"`
-	CandidateVeterinarianIds []int64 `json:"candidateVeterinarianIds"`
+	OrderID                  int64        `json:"orderId"`
+	OrderNumber              string       `json:"orderNumber"`
+	OutTradeNo               string       `json:"outTradeNo"`
+	PaymentNumber            string       `json:"paymentNumber"`
+	Channel                  string       `json:"channel"`
+	Mock                     bool         `json:"mock"`
+	Status                   string       `json:"status"`
+	PaymentStatus            string       `json:"paymentStatus"`
+	Amount                   money.Money  `json:"amount"`
+	CouponDiscount           money.Money  `json:"couponDiscount"`
+	PayableAmount            money.Money  `json:"payableAmount"`
+	PayParams                *WxPayParams `json:"payParams,omitempty"`
+	WxBound                  bool         `json:"wxBound"`
+	NeedBindWx               bool         `json:"needBindWx"`
+	CandidateVeterinarianIds []int64      `json:"candidateVeterinarianIds"`
 }
 
 type CancelResult struct {
-	RefundAmount money.Money `json:"refundAmount"`
-	HandlingFee  money.Money `json:"handlingFee"`
-	Status       string      `json:"status"`
+	RefundAmount   money.Money `json:"refundAmount"`
+	HandlingFee    money.Money `json:"handlingFee"`
+	Status         string      `json:"status"`
+	RefundStatus   string      `json:"refundStatus,omitempty"`
+	RefundNumber   string      `json:"refundNumber,omitempty"`
+	CouponReturned bool        `json:"couponReturned"`
+}
+
+type PaymentOrderView struct {
+	ID            int64           `json:"id"`
+	OrderID       int64           `json:"orderId"`
+	OrderNumber   string          `json:"orderNumber"`
+	OutTradeNo    string          `json:"outTradeNo"`
+	Channel       string          `json:"channel"`
+	Status        string          `json:"status"`
+	Amount        money.Money     `json:"amount"`
+	Discount      money.Money     `json:"discount"`
+	PayableAmount money.Money     `json:"payableAmount"`
+	TransactionID *string         `json:"transactionId,omitempty"`
+	Mock          bool            `json:"mock"`
+	PaidAt        *clock.WallTime `json:"paidAt,omitempty"`
+	ClosedAt      *clock.WallTime `json:"closedAt,omitempty"`
+	CreatedAt     clock.WallTime  `json:"createdAt"`
+}
+
+func PaymentOrder(item domain.PaymentOrder) PaymentOrderView {
+	return PaymentOrderView{
+		ID:            item.ID,
+		OrderID:       item.OrderID,
+		OrderNumber:   item.OrderNumber,
+		OutTradeNo:    item.OutTradeNo,
+		Channel:       item.Channel,
+		Status:        item.Status,
+		Amount:        item.Amount,
+		Discount:      item.Discount,
+		PayableAmount: item.PayableAmount,
+		TransactionID: item.TransactionID,
+		Mock:          item.Mock,
+		PaidAt:        item.PaidAt,
+		ClosedAt:      item.ClosedAt,
+		CreatedAt:     item.CreatedAt,
+	}
+}
+
+type RefundOrderView struct {
+	ID            int64           `json:"id"`
+	OrderID       int64           `json:"orderId"`
+	OrderNumber   string          `json:"orderNumber"`
+	OutTradeNo    string          `json:"outTradeNo"`
+	TransactionID *string         `json:"transactionId,omitempty"`
+	OutRefundNo   string          `json:"outRefundNo"`
+	WxRefundID    *string         `json:"wxRefundId,omitempty"`
+	Channel       string          `json:"channel"`
+	Status        string          `json:"status"`
+	RefundAmount  money.Money     `json:"refundAmount"`
+	HandlingFee   money.Money     `json:"handlingFee"`
+	Reason        string          `json:"reason"`
+	Mock          bool            `json:"mock"`
+	RefundedAt    *clock.WallTime `json:"refundedAt,omitempty"`
+	CreatedAt     clock.WallTime  `json:"createdAt"`
+}
+
+func RefundOrder(item domain.RefundOrder) RefundOrderView {
+	return RefundOrderView{
+		ID:            item.ID,
+		OrderID:       item.OrderID,
+		OrderNumber:   item.OrderNumber,
+		OutTradeNo:    item.OutTradeNo,
+		TransactionID: item.TransactionID,
+		OutRefundNo:   item.OutRefundNo,
+		WxRefundID:    item.WxRefundID,
+		Channel:       item.Channel,
+		Status:        item.Status,
+		RefundAmount:  item.RefundAmount,
+		HandlingFee:   item.HandlingFee,
+		Reason:        item.Reason,
+		Mock:          item.Mock,
+		RefundedAt:    item.RefundedAt,
+		CreatedAt:     item.CreatedAt,
+	}
+}
+
+type WalletLedgerView struct {
+	ID             int64          `json:"id"`
+	VeterinarianID int64          `json:"veterinarianId"`
+	Type           string         `json:"type"`
+	Amount         money.Money    `json:"amount"`
+	PendingAfter   money.Money    `json:"pendingAfter"`
+	AvailableAfter money.Money    `json:"availableAfter"`
+	RelatedType    string         `json:"relatedType"`
+	RelatedID      string         `json:"relatedId"`
+	Remark         string         `json:"remark"`
+	CreatedAt      clock.WallTime `json:"createdAt"`
+}
+
+func WalletLedger(item domain.WalletLedger) WalletLedgerView {
+	return WalletLedgerView{
+		ID:             item.ID,
+		VeterinarianID: item.VeterinarianID,
+		Type:           item.Type,
+		Amount:         item.Amount,
+		PendingAfter:   item.PendingAfter,
+		AvailableAfter: item.AvailableAfter,
+		RelatedType:    item.RelatedType,
+		RelatedID:      item.RelatedID,
+		Remark:         item.Remark,
+		CreatedAt:      item.CreatedAt,
+	}
 }
 
 type MessageView struct {
@@ -397,7 +578,11 @@ type StatisticsView struct {
 	TotalOrders           int64       `json:"totalOrders"`
 	ActiveOrders          int64       `json:"activeOrders"`
 	CompletedOrders       int64       `json:"completedOrders"`
+	PendingQualifications int64       `json:"pendingQualifications"`
+	PendingWithdrawals    int64       `json:"pendingWithdrawals"`
+	PendingComplaints     int64       `json:"pendingComplaints"`
 	GrossMerchandiseValue money.Money `json:"grossMerchandiseValue"`
+	TotalRefundAmount     money.Money `json:"totalRefundAmount"`
 	PlatformIncome        money.Money `json:"platformIncome"`
 }
 

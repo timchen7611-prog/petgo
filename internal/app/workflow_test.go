@@ -18,6 +18,7 @@ import (
 	"wangmiao/pet-backend/internal/config"
 	"wangmiao/pet-backend/internal/db"
 	"wangmiao/pet-backend/internal/domain"
+	"wangmiao/pet-backend/internal/money"
 )
 
 func TestOwnerConsultationEarningsFlow(t *testing.T) {
@@ -332,6 +333,86 @@ func TestWxLoginVetApplyDualRoleAndNoSelfAccept(t *testing.T) {
 	}
 }
 
+func TestWxPayCouponComplaintRefundAndLedger(t *testing.T) {
+	application := newTestApp(t)
+	owner := login(t, application, "owner", "owner123")
+	vet := login(t, application, "vet", "vet123")
+	adminToken := login(t, application, "admin", "admin123")
+	petID := get(t, application, "/admin-api/pet/pets", owner).arr(t)[0].(map[string]any)["id"]
+
+	// 1. 准备一张 3 元优惠券，下单并验证抵扣
+	now := clock.At(clock.Now())
+	var ownerUser domain.User
+	if err := application.DB.Where("username = ?", "owner").First(&ownerUser).Error; err != nil {
+		t.Fatal(err)
+	}
+	coupon := domain.Coupon{
+		OwnerID:   ownerUser.ID,
+		Reason:    "测试补偿券",
+		Amount:    decimalAmount("3.00"),
+		ExpiresAt: clock.At(now.T.AddDate(0, 1, 0)),
+		CreatedAt: now,
+	}
+	if err := application.DB.Create(&coupon).Error; err != nil {
+		t.Fatal(err)
+	}
+	order := post(t, application, "/admin-api/consultations", owner, map[string]any{
+		"petId": petID, "type": "NORMAL", "couponId": coupon.ID,
+		"symptomTags": []string{"呕吐"}, "symptomDescription": "测试优惠券微信支付",
+		"mediaUrls": []string{},
+	}).obj(t)
+	orderID := idOf(order["id"])
+	if !dec(order["couponDiscount"]).Equal(decimal.RequireFromString("3")) || !dec(order["payableAmount"]).Equal(decimal.RequireFromString("22")) {
+		t.Fatalf("优惠券计算错误 = %v", order)
+	}
+
+	// 2. 微信支付预下单 -> 返回 payParams 与 PREPAY 状态
+	prepay := post(t, application, "/admin-api/pay/wx/prepay", owner, map[string]any{
+		"orderId": order["id"], "channel": "WECHAT",
+	}).obj(t)
+	if prepay["paymentStatus"] != "PREPAY" || prepay["payParams"] == nil {
+		t.Fatalf("预下单异常 = %v", prepay)
+	}
+
+	// 3. 同步确认支付（沙箱 mock）-> WAITING_ACCEPTANCE & 实付 22
+	synced := post(t, application, "/admin-api/consultations/"+orderID+"/pay/sync", owner, map[string]any{
+		"confirmMock": true,
+	}).obj(t)
+	if synced["status"] != "WAITING_ACCEPTANCE" || !dec(synced["payableAmount"]).Equal(decimal.RequireFromString("22")) {
+		t.Fatalf("支付同步异常 = %v", synced)
+	}
+
+	// 4. 兽医接单并完成，核验可用余额增加 22 * 0.7 = 15.40
+	beforeBal := dec(get(t, application, "/admin-api/veterinarian/earnings", vet).obj(t)["availableBalance"])
+	post(t, application, "/admin-api/veterinarian/orders/"+orderID+"/accept", vet, nil)
+	post(t, application, "/admin-api/veterinarian/orders/"+orderID+"/complete", vet, map[string]any{
+		"diagnosis": "轻微不适", "medicationAdvice": "多饮水",
+	})
+	afterCompleteBal := dec(get(t, application, "/admin-api/veterinarian/earnings", vet).obj(t)["availableBalance"])
+	if !afterCompleteBal.Sub(beforeBal).Equal(decimal.RequireFromString("15.40")) {
+		t.Fatalf("结算收益异常: before=%v after=%v", beforeBal, afterCompleteBal)
+	}
+
+	// 5. 投诉退款结案 -> 订单变 REFUNDED，兽医余额冲正回原值，并产生退款记录与钱包流水
+	post(t, application, "/admin-api/consultations/"+orderID+"/complaints", owner, map[string]any{"content": "服务不满"})
+	resolved := post(t, application, "/admin-api/admin/orders/"+orderID+"/complaints/resolve?refund=true&remark=核实退款", adminToken, nil).obj(t)
+	if resolved["status"] != "REFUNDED" || resolved["complaintStatus"] != "RESOLVED_REFUND" || resolved["complaintRemark"] != "核实退款" {
+		t.Fatalf("投诉退款结案异常 = %v", resolved)
+	}
+	afterRefundBal := dec(get(t, application, "/admin-api/veterinarian/earnings", vet).obj(t)["availableBalance"])
+	if !afterRefundBal.Equal(beforeBal) {
+		t.Fatalf("投诉退款后兽医余额应冲正: want=%v got=%v", beforeBal, afterRefundBal)
+	}
+	refunds := get(t, application, "/admin-api/refunds", owner).arr(t)
+	if len(refunds) == 0 {
+		t.Fatal("应生成退款流水")
+	}
+	ledgers := get(t, application, "/admin-api/veterinarian/ledgers", vet).arr(t)
+	if len(ledgers) < 3 {
+		t.Fatalf("应生成待结算/结算/冲正钱包流水，实际=%d", len(ledgers))
+	}
+}
+
 func newTestApp(t *testing.T) *App {
 	t.Helper()
 	name := strings.NewReplacer("/", "_", " ", "_").Replace(t.Name())
@@ -531,4 +612,8 @@ func idOf(value any) string {
 func stringify(value any) string {
 	raw, _ := json.Marshal(value)
 	return strings.Trim(string(raw), `"`)
+}
+
+func decimalAmount(raw string) money.Money {
+	return money.Must(raw)
 }

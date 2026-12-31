@@ -1,10 +1,12 @@
 package consultation
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,6 +22,7 @@ import (
 	"wangmiao/pet-backend/internal/money"
 	"wangmiao/pet-backend/internal/textutil"
 	"wangmiao/pet-backend/internal/view"
+	"wangmiao/pet-backend/internal/wxpay"
 )
 
 type Service struct {
@@ -27,6 +30,7 @@ type Service struct {
 	Driver  string
 	FeeRate decimal.Decimal
 	Hub     *Hub
+	WxPay   *wxpay.Client
 }
 
 func New(db *gorm.DB, driver string, feeRate decimal.Decimal, hub *Hub) *Service {
@@ -60,28 +64,66 @@ func (s *Service) Create(p auth.Principal, req view.CreateConsultationRequest) (
 		return view.OrderView{}, err
 	}
 	now := clock.At(clock.Now())
+	payDeadline := clock.At(now.T.Add(30 * time.Minute))
 	media := textutil.JoinLines(req.MediaURLs)
-	order := domain.ConsultationOrder{
-		OrderNumber:        orderNumber(now.T),
-		OwnerID:            owner.ID,
-		Owner:              owner,
-		PetID:              pet.ID,
-		Pet:                pet,
-		Type:               req.Type,
-		Status:             domain.OrderWaitingPayment,
-		SymptomTags:        textutil.JoinComma(req.SymptomTags),
-		SymptomDescription: strings.TrimSpace(req.SymptomDescription),
-		SymptomDuration:    req.SymptomDuration,
-		Medication:         req.Medication,
-		ClinicExamination:  req.ClinicExamination,
-		MediaURLs:          &media,
-		Amount:             price,
-		PaidAmount:         money.Zero(),
-		RefundAmount:       money.Zero(),
-		CreatedAt:          now,
-		UpdatedAt:          now,
-	}
-	if err := s.DB.Omit("Owner", "Pet", "Veterinarian").Create(&order).Error; err != nil {
+	var order domain.ConsultationOrder
+	err = s.DB.Transaction(func(tx *gorm.DB) error {
+		discount := money.Zero()
+		var couponID *int64
+		if req.CouponID != nil && *req.CouponID > 0 {
+			var coupon domain.Coupon
+			findErr := tx.Where("id = ? AND owner_id = ?", *req.CouponID, p.UserID).First(&coupon).Error
+			if errors.Is(findErr, gorm.ErrRecordNotFound) {
+				return biz.New(404, "所选优惠券不存在")
+			}
+			if findErr != nil {
+				return findErr
+			}
+			if coupon.Used {
+				return biz.New(409, "所选优惠券已被使用")
+			}
+			if !coupon.ExpiresAt.IsZero() && coupon.ExpiresAt.Before(now.T) {
+				return biz.New(409, "所选优惠券已过期")
+			}
+			discount = coupon.Amount
+			if discount.GreaterThan(price) {
+				discount = price
+			}
+			coupon.Used = true
+			if err := tx.Save(&coupon).Error; err != nil {
+				return err
+			}
+			cid := coupon.ID
+			couponID = &cid
+		}
+
+		order = domain.ConsultationOrder{
+			OrderNumber:        orderNumber(now.T),
+			OwnerID:            owner.ID,
+			Owner:              owner,
+			PetID:              pet.ID,
+			Pet:                pet,
+			Type:               req.Type,
+			Status:             domain.OrderWaitingPayment,
+			SymptomTags:        textutil.JoinComma(req.SymptomTags),
+			SymptomDescription: strings.TrimSpace(req.SymptomDescription),
+			SymptomDuration:    req.SymptomDuration,
+			Medication:         req.Medication,
+			ClinicExamination:  req.ClinicExamination,
+			MediaURLs:          &media,
+			Amount:             price,
+			CouponID:           couponID,
+			CouponDiscount:     discount,
+			PaidAmount:         money.Zero(),
+			RefundAmount:       money.Zero(),
+			PaymentStatus:      domain.PayStatusUnpaid,
+			PaymentDeadline:    &payDeadline,
+			CreatedAt:          now,
+			UpdatedAt:          now,
+		}
+		return tx.Omit("Owner", "Pet", "Veterinarian").Create(&order).Error
+	})
+	if err != nil {
 		return view.OrderView{}, err
 	}
 	order.Pet = pet
@@ -90,58 +132,11 @@ func (s *Service) Create(p auth.Principal, req view.CreateConsultationRequest) (
 }
 
 func (s *Service) Pay(p auth.Principal, id int64) (view.PaymentResult, error) {
-	var result view.PaymentResult
-	var publish func()
-	err := s.DB.Transaction(func(tx *gorm.DB) error {
-		order, err := s.lockOrder(tx, id)
-		if err != nil {
-			return err
-		}
-		if order.OwnerID != p.UserID {
-			return biz.New(403, "无权访问该订单")
-		}
-		if order.Status != domain.OrderWaitingPayment {
-			return biz.New(409, "订单当前状态不可支付")
-		}
-		now := clock.Now()
-		_, timeout := mustPrice(order.Type)
-		paid := order.Amount
-		number := paymentNumber()
-		deadline := clock.At(now.Add(timeout))
-		order.PaidAmount = paid
-		order.PaymentNumber = &number
-		order.MatchDeadline = &deadline
-		order.SetStatus(domain.OrderWaitingAcceptance, clock.At(now))
-		ids, err := s.match(tx, &order, nil, now)
-		if err != nil {
-			return err
-		}
-		if err := saveOrder(tx, &order); err != nil {
-			return err
-		}
-		msg, err := s.addSystemMessage(tx, order, order.OwnerID, "支付成功，系统正在为您匹配兽医")
-		if err != nil {
-			return err
-		}
-		if ids == nil {
-			ids = []int64{}
-		}
-		result = view.PaymentResult{PaymentNumber: number, Status: order.Status, CandidateVeterinarianIds: ids}
-		notifyUsers := append([]int64{order.OwnerID}, ids...)
-		statusEvent := orderStatusEvent(order)
-		publish = func() {
-			s.Hub.PublishOrderMessage(order.ID, []int64{order.OwnerID}, msg)
-			s.Hub.PublishOrderUpdate(order.ID, notifyUsers, statusEvent)
-		}
-		return nil
+	return s.PreparePayment(context.Background(), p, id, view.PayOrderRequest{
+		OrderID:     id,
+		Channel:     domain.PayChannelMock,
+		ConfirmMock: true,
 	})
-	if err != nil {
-		return view.PaymentResult{}, err
-	}
-	if publish != nil {
-		publish()
-	}
-	return result, nil
 }
 
 func (s *Service) OwnerOrders(p auth.Principal, status string) ([]view.OrderView, error) {
@@ -173,78 +168,7 @@ func (s *Service) Get(p auth.Principal, id int64) (view.OrderView, error) {
 }
 
 func (s *Service) Cancel(p auth.Principal, id int64) (view.CancelResult, error) {
-	var result view.CancelResult
-	var publish func()
-	err := s.DB.Transaction(func(tx *gorm.DB) error {
-		order, err := s.lockOrder(tx, id)
-		if err != nil {
-			return err
-		}
-		if order.OwnerID != p.UserID {
-			return biz.New(403, "无权访问该订单")
-		}
-		now := clock.Now()
-		var accepted *time.Time
-		if order.AcceptedAt != nil {
-			t := order.AcceptedAt.T
-			accepted = &t
-		}
-		refund, fee, next, err := CancelSettlement(order.Status, order.PaidAmount.Decimal(), accepted, now)
-		if err != nil {
-			return err
-		}
-		if order.Status == domain.OrderWaitingPayment {
-			order.SetStatus(next, clock.At(now))
-			if err := saveOrder(tx, &order); err != nil {
-				return err
-			}
-			result = view.CancelResult{RefundAmount: refund, HandlingFee: fee, Status: next}
-			return nil
-		}
-		order.RefundAmount = refund
-		order.PlatformIncome = &fee
-		order.SetStatus(next, clock.At(now))
-		if order.VeterinarianID != nil {
-			var profile domain.VetProfile
-			err := tx.Where("user_id = ?", *order.VeterinarianID).First(&profile).Error
-			if err == nil {
-				share := order.PaidAmount.MulRate(decimal.NewFromInt(1).Sub(s.FeeRate))
-				profile.PendingBalance = profile.PendingBalance.Sub(share).MaxZero()
-				profile.Availability = domain.AvailabilityFree
-				if err := tx.Omit("User").Save(&profile).Error; err != nil {
-					return err
-				}
-			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-				return err
-			}
-		}
-		if err := saveOrder(tx, &order); err != nil {
-			return err
-		}
-		msg, err := s.addSystemMessage(tx, order, order.OwnerID, "订单已取消，退款金额："+refund.StringFixed2())
-		if err != nil {
-			return err
-		}
-		result = view.CancelResult{RefundAmount: refund, HandlingFee: fee, Status: next}
-		participants := orderParticipants(order)
-		statusEvent := orderStatusEvent(order)
-		var notifyVetID int64
-		if order.VeterinarianID != nil {
-			notifyVetID = *order.VeterinarianID
-		}
-		publish = func() {
-			s.Hub.PublishOrderMessage(order.ID, participants, msg)
-			s.Hub.PublishOrderUpdate(order.ID, participants, statusEvent)
-			if notifyVetID > 0 {
-				s.pushUnread(auth.Principal{UserID: notifyVetID, Role: domain.RoleVet})
-			}
-		}
-		return nil
-	})
-	if publish != nil {
-		publish()
-	}
-	return result, err
+	return s.CancelWithReason(p, id, "用户主动取消订单")
 }
 
 func (s *Service) CandidateOrders(p auth.Principal) ([]view.OrderView, error) {
@@ -303,8 +227,15 @@ func (s *Service) Accept(p auth.Principal, id int64) (view.OrderView, error) {
 		profile.PendingBalance = profile.PendingBalance.Add(share)
 		profile.Availability = domain.AvailabilityBusy
 		profile.ConsecutiveRejects = 0
+		pendingStatus := domain.SettlementPending
+		order.SettlementStatus = &pendingStatus
 		if err := tx.Omit("User").Save(&profile).Error; err != nil {
 			return err
+		}
+		if share.GreaterThan(money.Zero()) {
+			if err := RecordWalletLedger(tx, profile, domain.LedgerPendingIn, share, "ORDER", strconv.FormatInt(order.ID, 10), "接单待结算入账-"+order.OrderNumber); err != nil {
+				return err
+			}
 		}
 		if err := saveOrder(tx, &order); err != nil {
 			return err
@@ -398,6 +329,8 @@ func (s *Service) Complete(p auth.Principal, id int64, req view.CompleteRequest)
 		order.VeterinarianIncome = &vetIncome
 		now := clock.At(clock.Now())
 		order.CompletedAt = &now
+		settledStatus := domain.SettlementSettled
+		order.SettlementStatus = &settledStatus
 		order.SetStatus(domain.OrderCompleted, now)
 		profile, err := s.requireVet(tx, p.UserID)
 		if err != nil {
@@ -408,6 +341,11 @@ func (s *Service) Complete(p auth.Principal, id int64, req view.CompleteRequest)
 		profile.Availability = domain.AvailabilityFree
 		if err := tx.Omit("User").Save(&profile).Error; err != nil {
 			return err
+		}
+		if vetIncome.GreaterThan(money.Zero()) {
+			if err := RecordWalletLedger(tx, profile, domain.LedgerAvailableIn, vetIncome, "ORDER", strconv.FormatInt(order.ID, 10), "问诊完成结算入账-"+order.OrderNumber); err != nil {
+				return err
+			}
 		}
 		if err := saveOrder(tx, &order); err != nil {
 			return err
@@ -899,12 +837,71 @@ func (s *Service) CanSubscribe(p auth.Principal, orderID int64) error {
 }
 
 func (s *Service) Expire() (int, int, error) {
+	_, _ = s.expireUnpaid()
 	refunded, err := s.expireOverdue()
 	if err != nil {
 		return 0, 0, err
 	}
 	closed, err := s.expireConsulting()
 	return refunded, closed, err
+}
+
+func (s *Service) expireUnpaid() (int, error) {
+	var orders []domain.ConsultationOrder
+	if err := s.DB.Where("status = ?", domain.OrderWaitingPayment).Find(&orders).Error; err != nil {
+		return 0, err
+	}
+	now := clock.Now()
+	count := 0
+	for _, item := range orders {
+		deadline := item.CreatedAt.T.Add(30 * time.Minute)
+		if item.PaymentDeadline != nil {
+			deadline = item.PaymentDeadline.T
+		}
+		if !deadline.Before(now) {
+			continue
+		}
+		var publish func()
+		err := s.DB.Transaction(func(tx *gorm.DB) error {
+			order, err := s.lockOrder(tx, item.ID)
+			if err != nil {
+				return err
+			}
+			if order.Status != domain.OrderWaitingPayment {
+				return nil
+			}
+			moment := clock.At(clock.Now())
+			if order.WxOutTradeNo != nil && s.WxPay != nil && !s.isWxPayMock() {
+				_ = s.WxPay.CloseOrder(context.Background(), *order.WxOutTradeNo)
+			}
+			_, _ = returnCouponLocked(tx, order.CouponID)
+			_ = tx.Model(&domain.PaymentOrder{}).
+				Where("order_id = ? AND status = ?", order.ID, domain.PayStatusPrepay).
+				Updates(map[string]any{"status": domain.PayStatusClosed, "closed_at": moment, "updated_at": moment}).Error
+			reason := "超时未支付自动关闭"
+			order.CancelReason = &reason
+			order.CancelledAt = &moment
+			order.PaymentStatus = domain.PayStatusClosed
+			order.SetStatus(domain.OrderClosed, moment)
+			if err := saveOrder(tx, &order); err != nil {
+				return err
+			}
+			participants := orderParticipants(order)
+			statusEvent := orderStatusEvent(order)
+			publish = func() {
+				s.Hub.PublishOrderUpdate(order.ID, participants, statusEvent)
+			}
+			count++
+			return nil
+		})
+		if err != nil {
+			return count, err
+		}
+		if publish != nil {
+			publish()
+		}
+	}
+	return count, nil
 }
 
 func (s *Service) expireOverdue() (int, error) {
@@ -928,7 +925,12 @@ func (s *Service) expireOverdue() (int, error) {
 				return nil
 			}
 			moment := clock.At(clock.Now())
-			order.RefundAmount = order.PaidAmount
+			if order.PaidAmount.GreaterThan(money.Zero()) {
+				if _, err := s.refundPaymentLocked(tx, &order, order.PaidAmount, money.Zero(), "问诊订单超时未接单自动全额退款"); err != nil {
+					return err
+				}
+			}
+			couponReturned, _ := returnCouponLocked(tx, order.CouponID)
 			order.SetStatus(domain.OrderRefunded, moment)
 			if err := saveOrder(tx, &order); err != nil {
 				return err
@@ -943,7 +945,11 @@ func (s *Service) expireOverdue() (int, error) {
 			if err := tx.Create(&coupon).Error; err != nil {
 				return err
 			}
-			msg, err := s.addSystemMessage(tx, order, order.OwnerID, "订单超时未接单，已全额退款并发放3元优惠券")
+			tip := "订单超时未接单，已全额退款并发放3元优惠券"
+			if couponReturned {
+				tip += "（原抵扣券已退回）"
+			}
+			msg, err := s.addSystemMessage(tx, order, order.OwnerID, tip)
 			if err != nil {
 				return err
 			}
@@ -1005,11 +1011,18 @@ func (s *Service) expireConsulting() (int, error) {
 					if err := tx.Omit("User").Save(&profile).Error; err != nil {
 						return err
 					}
+					if income.GreaterThan(money.Zero()) {
+						if err := RecordWalletLedger(tx, profile, domain.LedgerAvailableIn, income, "ORDER", strconv.FormatInt(order.ID, 10), "问诊到期自动结算-"+order.OrderNumber); err != nil {
+							return err
+						}
+					}
 				} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 					return err
 				}
 			}
 			order.CompletedAt = &moment
+			settledStatus := domain.SettlementSettled
+			order.SettlementStatus = &settledStatus
 			order.SetStatus(domain.OrderClosed, moment)
 			if err := saveOrder(tx, &order); err != nil {
 				return err

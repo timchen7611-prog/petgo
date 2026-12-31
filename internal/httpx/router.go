@@ -1,6 +1,7 @@
 package httpx
 
 import (
+	"io"
 	"net/http"
 	"path/filepath"
 	"strconv"
@@ -100,6 +101,45 @@ func NewEngine(deps Deps) *gin.Engine {
 		Write(c, data, err)
 	})
 	api.GET("/files/*filepath", func(c *gin.Context) { serveUpload(c, deps.UploadDir) })
+	// 微信支付 APIv3 异步回调（公开路由，由微信签名 + AES-256-GCM 验签解密）
+	api.POST("/pay/wx/notify", func(c *gin.Context) {
+		body, err := io.ReadAll(io.LimitReader(c.Request.Body, 1<<20))
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"code": "FAIL", "message": "读取请求体失败"})
+			return
+		}
+		err = deps.Consult.HandleWxPayNotify(
+			c.GetHeader("Wechatpay-Timestamp"),
+			c.GetHeader("Wechatpay-Nonce"),
+			c.GetHeader("Wechatpay-Serial"),
+			c.GetHeader("Wechatpay-Signature"),
+			body,
+		)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"code": "FAIL", "message": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"code": "SUCCESS", "message": "成功"})
+	})
+	api.POST("/pay/wx/refund-notify", func(c *gin.Context) {
+		body, err := io.ReadAll(io.LimitReader(c.Request.Body, 1<<20))
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"code": "FAIL", "message": "读取请求体失败"})
+			return
+		}
+		err = deps.Consult.HandleWxRefundNotify(
+			c.GetHeader("Wechatpay-Timestamp"),
+			c.GetHeader("Wechatpay-Nonce"),
+			c.GetHeader("Wechatpay-Serial"),
+			c.GetHeader("Wechatpay-Signature"),
+			body,
+		)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"code": "FAIL", "message": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"code": "SUCCESS", "message": "成功"})
+	})
 	// WebSocket 实时 IM 长连接（同时支持 Header Authorization 与 ?token= 鉴权）
 	api.GET("/im/ws", handleGlobalWS(deps))
 	api.GET("/consultations/:id/ws", handleOrderWS(deps))
@@ -316,14 +356,85 @@ func registerConsult(g *gin.RouterGroup, deps Deps) {
 		data, err := deps.Consult.Create(principal, req)
 		Write(c, data, err)
 	})
+	g.POST("/pay/wx/prepay", func(c *gin.Context) {
+		var req view.PayOrderRequest
+		if err := Bind(c, &req); err != nil {
+			WriteErr(c, err)
+			return
+		}
+		principal, _ := Principal(c)
+		if strings.TrimSpace(req.Code) != "" {
+			if _, bindErr := deps.Auth.BindWechat(principal.UserID, req.Code); bindErr != nil {
+				WriteErr(c, bindErr)
+				return
+			}
+		}
+		data, err := deps.Consult.PreparePayment(c.Request.Context(), principal, req.OrderID, req)
+		Write(c, data, err)
+	})
+	g.GET("/payments", func(c *gin.Context) {
+		principal, _ := Principal(c)
+		data, err := deps.Consult.ListPayments(principal)
+		Write(c, data, err)
+	})
+	g.GET("/refunds", func(c *gin.Context) {
+		principal, _ := Principal(c)
+		data, err := deps.Consult.ListRefunds(principal)
+		Write(c, data, err)
+	})
 	g.POST("/consultations/:id/pay", func(c *gin.Context) {
 		id, err := PathID(c, "id")
 		if err != nil {
 			WriteErr(c, err)
 			return
 		}
+		var req view.PayOrderRequest
+		if c.Request.ContentLength > 0 {
+			if err := Bind(c, &req); err != nil {
+				WriteErr(c, err)
+				return
+			}
+		} else {
+			// 无请求体时保持向后兼容（mock 模式下直接完成支付）
+			req.Channel = domain.PayChannelMock
+			req.ConfirmMock = true
+		}
+		req.OrderID = id
 		principal, _ := Principal(c)
-		data, err := deps.Consult.Pay(principal, id)
+		if strings.TrimSpace(req.Code) != "" {
+			if _, bindErr := deps.Auth.BindWechat(principal.UserID, req.Code); bindErr != nil {
+				WriteErr(c, bindErr)
+				return
+			}
+		}
+		data, err := deps.Consult.PreparePayment(c.Request.Context(), principal, id, req)
+		Write(c, data, err)
+	})
+	g.POST("/consultations/:id/pay/sync", func(c *gin.Context) {
+		id, err := PathID(c, "id")
+		if err != nil {
+			WriteErr(c, err)
+			return
+		}
+		var req view.SyncPaymentRequest
+		if c.Request.ContentLength > 0 {
+			if err := Bind(c, &req); err != nil {
+				WriteErr(c, err)
+				return
+			}
+		}
+		principal, _ := Principal(c)
+		data, err := deps.Consult.SyncPayment(c.Request.Context(), principal, id, req)
+		Write(c, data, err)
+	})
+	g.GET("/consultations/:id/payments", func(c *gin.Context) {
+		id, err := PathID(c, "id")
+		if err != nil {
+			WriteErr(c, err)
+			return
+		}
+		principal, _ := Principal(c)
+		data, err := deps.Consult.ListOrderPayments(principal, id)
 		Write(c, data, err)
 	})
 	g.GET("/consultations", func(c *gin.Context) {
@@ -352,8 +463,19 @@ func registerConsult(g *gin.RouterGroup, deps Deps) {
 			WriteErr(c, err)
 			return
 		}
+		reason := ""
+		if c.Request.ContentLength > 0 {
+			var req view.CancelOrderRequest
+			if err := Bind(c, &req); err != nil {
+				WriteErr(c, err)
+				return
+			}
+			if req.Reason != nil {
+				reason = *req.Reason
+			}
+		}
 		principal, _ := Principal(c)
-		data, err := deps.Consult.Cancel(principal, id)
+		data, err := deps.Consult.CancelWithReason(principal, id, reason)
 		Write(c, data, err)
 	})
 	g.POST("/consultations/:id/review", func(c *gin.Context) {
@@ -595,6 +717,11 @@ func registerVet(g *gin.RouterGroup, deps Deps) {
 	g.GET("/withdrawals", func(c *gin.Context) {
 		principal, _ := Principal(c)
 		data, err := deps.Vets.Withdrawals(principal)
+		Write(c, data, err)
+	})
+	g.GET("/ledgers", func(c *gin.Context) {
+		principal, _ := Principal(c)
+		data, err := deps.Vets.Ledgers(principal)
 		Write(c, data, err)
 	})
 }
