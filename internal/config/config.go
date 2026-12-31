@@ -26,6 +26,9 @@ type Config struct {
 	AllowedOriginPatterns []string
 	PlatformFeeRate       decimal.Decimal
 	OrderTimeoutScan      time.Duration
+	WechatAppID           string
+	WechatAppSecret       string
+	WechatMockLogin       bool
 }
 
 func Load() Config {
@@ -49,6 +52,12 @@ func Load() Config {
 			autoMigrate = parsed
 		}
 	}
+	wechatMock := env != "prod"
+	if raw := strings.TrimSpace(os.Getenv("WECHAT_MOCK_LOGIN")); raw != "" {
+		if parsed, err := strconv.ParseBool(raw); err == nil {
+			wechatMock = parsed
+		}
+	}
 	return Config{
 		Env:                   env,
 		Port:                  getenv("SERVER_PORT", getenv("PORT", "8080")),
@@ -63,6 +72,9 @@ func Load() Config {
 		AllowedOriginPatterns: splitPatterns(getenv("ALLOWED_ORIGIN_PATTERNS", "*")),
 		PlatformFeeRate:       fee,
 		OrderTimeoutScan:      time.Duration(scanMS) * time.Millisecond,
+		WechatAppID:           getenv("WECHAT_APP_ID", "wx88e16bbae8a5372f"),
+		WechatAppSecret:       os.Getenv("WECHAT_APP_SECRET"),
+		WechatMockLogin:       wechatMock,
 	}
 }
 
@@ -78,6 +90,9 @@ func (c Config) Validate() error {
 	}
 	if c.PlatformFeeRate.IsNegative() {
 		return fmt.Errorf("PLATFORM_FEE_RATE 不正确")
+	}
+	if !c.WechatMockLogin && (strings.TrimSpace(c.WechatAppID) == "" || strings.TrimSpace(c.WechatAppSecret) == "") {
+		return fmt.Errorf("生产环境启用真实微信登录时必须设置 WECHAT_APP_ID 和 WECHAT_APP_SECRET")
 	}
 	return nil
 }

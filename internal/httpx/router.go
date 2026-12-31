@@ -78,6 +78,19 @@ func NewEngine(deps Deps) *gin.Engine {
 		data, err := deps.Auth.Login(req.Username, req.Password)
 		Write(c, data, err)
 	})
+	api.POST("/system/auth/wx-login", func(c *gin.Context) {
+		code := strings.TrimSpace(c.Query("code"))
+		if code == "" && c.Request.ContentLength > 0 {
+			var req view.WxLoginRequest
+			if err := Bind(c, &req); err != nil {
+				WriteErr(c, err)
+				return
+			}
+			code = strings.TrimSpace(req.Code)
+		}
+		data, err := deps.Auth.WxLogin(code)
+		Write(c, data, err)
+	})
 	api.POST("/system/auth/choose-role", func(c *gin.Context) {
 		data, err := deps.Auth.ChooseRole(c.Query("refreshToken"), c.Query("roleId"))
 		Write(c, data, err)
@@ -99,12 +112,42 @@ func NewEngine(deps Deps) *gin.Engine {
 		OK(c, deps.Auth.Permissions(principal.Role))
 	})
 	authed.POST("/system/wx/mini-app/wx-login", func(c *gin.Context) {
-		code, ok := c.GetQuery("code")
-		if !ok {
+		code := strings.TrimSpace(c.Query("code"))
+		if code == "" && c.Request.ContentLength > 0 {
+			var req view.WxLoginRequest
+			if err := Bind(c, &req); err != nil {
+				WriteErr(c, err)
+				return
+			}
+			code = strings.TrimSpace(req.Code)
+		}
+		if code == "" {
 			Fail(c, 400, "请求参数格式不正确")
 			return
 		}
-		OK(c, gin.H{"bound": true, "mock": true, "codeReceived": strings.TrimSpace(code) != ""})
+		principal, _ := Principal(c)
+		openID, err := deps.Auth.BindWechat(principal.UserID, code)
+		if err != nil {
+			WriteErr(c, err)
+			return
+		}
+		OK(c, gin.H{"bound": true, "openId": openID, "mock": deps.Auth.WechatMockLogin})
+	})
+	// 任意已登录用户均可申请成为兽医并查询申请进度
+	authed.GET("/veterinarian/application", func(c *gin.Context) {
+		principal, _ := Principal(c)
+		data, err := deps.Vets.MyApplication(principal)
+		Write(c, data, err)
+	})
+	authed.POST("/veterinarian/apply", func(c *gin.Context) {
+		var req view.QualificationRequest
+		if err := Bind(c, &req); err != nil {
+			WriteErr(c, err)
+			return
+		}
+		principal, _ := Principal(c)
+		data, err := deps.Vets.ApplyQualification(principal, req)
+		Write(c, data, err)
 	})
 	registerUser(authed, deps)
 	registerDict(authed)

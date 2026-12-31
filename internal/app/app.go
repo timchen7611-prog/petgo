@@ -33,6 +33,8 @@ func New(cfg config.Config, database *gorm.DB) (*App, error) {
 		return nil, err
 	}
 	tokens := auth.NewTokens(cfg.TokenSecret, cfg.AccessTokenMinutes, cfg.RefreshTokenDays)
+	authSvc := auth.NewService(database, tokens)
+	authSvc.SetWechat(cfg.WechatAppID, cfg.WechatAppSecret, cfg.WechatMockLogin)
 	hub := consultation.NewHub()
 	consult := consultation.New(database, cfg.DBDriver, cfg.PlatformFeeRate, hub)
 	application := &App{
@@ -45,7 +47,7 @@ func New(cfg config.Config, database *gorm.DB) (*App, error) {
 			UploadDir: cfg.UploadDir,
 			DB:        database,
 			Tokens:    tokens,
-			Auth:      auth.NewService(database, tokens),
+			Auth:      authSvc,
 			Users:     user.New(database),
 			Pets:      pet.New(database),
 			Consult:   consult,

@@ -11,11 +11,14 @@ CREATE TABLE IF NOT EXISTS `wm_user` (
   `avatar_url` LONGTEXT DEFAULT NULL,
   `real_name` VARCHAR(64) DEFAULT NULL,
   `emergency_contact` VARCHAR(64) DEFAULT NULL,
+  `wx_openid` VARCHAR(64) DEFAULT NULL,
+  `wx_unionid` VARCHAR(64) DEFAULT NULL,
   `enabled` TINYINT(1) NOT NULL DEFAULT 1,
   `created_at` DATETIME(3) DEFAULT NULL,
   `updated_at` DATETIME(3) DEFAULT NULL,
   PRIMARY KEY (`id`),
-  UNIQUE KEY `idx_wm_user_username` (`username`)
+  UNIQUE KEY `idx_wm_user_username` (`username`),
+  UNIQUE KEY `idx_wm_user_wx_openid` (`wx_openid`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `wm_user_role` (

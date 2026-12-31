@@ -175,6 +175,7 @@ type OrderView struct {
 	MedicationAdvice   *string         `json:"medicationAdvice,omitempty"`
 	Rating             *int            `json:"rating,omitempty"`
 	ReviewComment      *string         `json:"reviewComment,omitempty"`
+	ComplaintContent   *string         `json:"complaintContent,omitempty"`
 	ComplaintStatus    *string         `json:"complaintStatus,omitempty"`
 	CreatedAt          clock.WallTime  `json:"createdAt"`
 }
@@ -209,6 +210,7 @@ func Order(order domain.ConsultationOrder, vet *VetSummary) OrderView {
 		MedicationAdvice:   order.MedicationAdvice,
 		Rating:             order.Rating,
 		ReviewComment:      order.ReviewComment,
+		ComplaintContent:   order.ComplaintContent,
 		ComplaintStatus:    order.ComplaintStatus,
 		CreatedAt:          order.CreatedAt,
 	}

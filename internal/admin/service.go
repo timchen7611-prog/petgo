@@ -119,8 +119,25 @@ func (s *Service) ReviewQualification(p auth.Principal, userID int64, req view.R
 		profile.QualificationRemark = req.Remark
 		if req.Status == domain.AuditApproved {
 			profile.Availability = domain.AvailabilityFree
+			// 审核通过时自动追加 veterinarian 角色，保留原有的 pet_owner 双角色
+			var roleCount int64
+			if err := tx.Model(&domain.UserRole{}).
+				Where("user_id = ? AND role = ?", userID, domain.RoleVet).
+				Count(&roleCount).Error; err != nil {
+				return err
+			}
+			if roleCount == 0 {
+				if err := tx.Create(&domain.UserRole{UserID: userID, Role: domain.RoleVet}).Error; err != nil {
+					return err
+				}
+			}
 		} else {
 			profile.Availability = domain.AvailabilityOffline
+			// 驳回/撤销时仅移除 veterinarian 角色，保留 pet_owner 不锁死账号
+			if err := tx.Where("user_id = ? AND role = ?", userID, domain.RoleVet).
+				Delete(&domain.UserRole{}).Error; err != nil {
+				return err
+			}
 		}
 		if err := tx.Omit("User").Save(&profile).Error; err != nil {
 			return err

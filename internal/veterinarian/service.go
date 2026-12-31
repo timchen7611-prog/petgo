@@ -34,45 +34,69 @@ func (s *Service) Profile(p auth.Principal) (view.VetProfileView, error) {
 	return view.VetProfile(profile), nil
 }
 
+// MyApplication 查询当前登录用户的兽医资质申请状态（不要求已拥有兽医角色）。
+func (s *Service) MyApplication(p auth.Principal) (*view.VetProfileView, error) {
+	var profile domain.VetProfile
+	err := s.DB.Preload("User").Where("user_id = ?", p.UserID).First(&profile).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	v := view.VetProfile(profile)
+	return &v, nil
+}
+
+// ApplyQualification 允许任意已登录用户申请成为兽医（管理员审核通过后授予 veterinarian 角色）。
+func (s *Service) ApplyQualification(p auth.Principal, req view.QualificationRequest) (view.VetProfileView, error) {
+	return s.saveQualification(p.UserID, req)
+}
+
 func (s *Service) SubmitQualification(p auth.Principal, req view.QualificationRequest) (view.VetProfileView, error) {
+	if p.Role != domain.RoleVet {
+		return view.VetProfileView{}, biz.New(403, "当前角色不是兽医")
+	}
+	return s.saveQualification(p.UserID, req)
+}
+
+func (s *Service) saveQualification(userID int64, req view.QualificationRequest) (view.VetProfileView, error) {
 	var problems []string
-	if strings.TrimSpace(req.CertificateNumber) == "" {
+	number := strings.TrimSpace(req.CertificateNumber)
+	certURL := strings.TrimSpace(req.CertificateURL)
+	specs := strings.TrimSpace(req.Specializations)
+	if number == "" {
 		problems = append(problems, "certificateNumber: 不能为空")
-	} else if textutil.RuneLen(req.CertificateNumber) > 100 {
+	} else if textutil.RuneLen(number) > 100 {
 		problems = append(problems, "certificateNumber: 长度不能超过100")
 	}
-	if strings.TrimSpace(req.CertificateURL) == "" {
+	if certURL == "" {
 		problems = append(problems, "certificateUrl: 不能为空")
-	} else if textutil.RuneLen(req.CertificateURL) > 1000 {
+	} else if textutil.RuneLen(certURL) > 1000 {
 		problems = append(problems, "certificateUrl: 长度不能超过1000")
 	}
-	if strings.TrimSpace(req.Specializations) == "" {
+	if specs == "" {
 		problems = append(problems, "specializations: 不能为空")
-	} else if textutil.RuneLen(req.Specializations) > 1000 {
+	} else if textutil.RuneLen(specs) > 1000 {
 		problems = append(problems, "specializations: 长度不能超过1000")
 	}
 	if len(problems) > 0 {
 		return view.VetProfileView{}, biz.New(400, strings.Join(problems, "; "))
 	}
-	if p.Role != domain.RoleVet {
-		return view.VetProfileView{}, biz.New(403, "当前角色不是兽医")
-	}
 	var user domain.User
-	if err := s.DB.First(&user, p.UserID).Error; err != nil {
+	if err := s.DB.First(&user, userID).Error; err != nil {
 		return view.VetProfileView{}, err
 	}
 	var profile domain.VetProfile
-	err := s.DB.Where("user_id = ?", p.UserID).First(&profile).Error
+	err := s.DB.Where("user_id = ?", userID).First(&profile).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		profile = domain.NewVetProfile(p.UserID)
+		profile = domain.NewVetProfile(userID)
 	} else if err != nil {
 		return view.VetProfileView{}, err
 	}
-	number := req.CertificateNumber
-	url := req.CertificateURL
 	profile.CertificateNumber = &number
-	profile.CertificateURL = &url
-	profile.Specializations = req.Specializations
+	profile.CertificateURL = &certURL
+	profile.Specializations = specs
 	profile.QualificationStatus = domain.AuditPending
 	profile.QualificationRemark = nil
 	profile.Availability = domain.AvailabilityOffline

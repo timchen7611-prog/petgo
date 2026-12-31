@@ -249,6 +249,89 @@ func TestFileUpload(t *testing.T) {
 	}
 }
 
+func TestWxLoginVetApplyDualRoleAndNoSelfAccept(t *testing.T) {
+	application := newTestApp(t)
+
+	// 1. 微信登录首次自动建号，默认仅授予 pet_owner
+	wx1 := post(t, application, "/admin-api/system/auth/wx-login", "", map[string]any{"code": "wx-demo-code-001"}).obj(t)
+	ownerToken, _ := wx1["accessToken"].(string)
+	refreshToken, _ := wx1["refreshToken"].(string)
+	userID := idOf(wx1["userId"])
+	roles1, _ := wx1["userRoleDeptList"].([]any)
+	if len(roles1) != 1 || roles1[0].(map[string]any)["roleId"] != "pet_owner" {
+		t.Fatalf("首次微信登录角色应仅为 pet_owner，实际 = %v", roles1)
+	}
+
+	// 2. 相同 code 再次登录应命中同一账号
+	wx2 := post(t, application, "/admin-api/system/auth/wx-login", "", map[string]any{"code": "wx-demo-code-001"}).obj(t)
+	if idOf(wx2["userId"]) != userID {
+		t.Fatalf("重复微信登录应命中同一用户: %s != %s", idOf(wx2["userId"]), userID)
+	}
+
+	// 3. 普通用户提交兽医申请（无需预先拥有 veterinarian 角色）
+	appRes := post(t, application, "/admin-api/veterinarian/apply", ownerToken, map[string]any{
+		"certificateNumber": "VET-WX-2026-009",
+		"certificateUrl":    "http://localhost:8080/admin-api/files/cert.png",
+		"specializations":   "皮肤,全科",
+	}).obj(t)
+	if appRes["qualificationStatus"] != "PENDING" {
+		t.Fatalf("申请状态应为 PENDING，实际 = %v", appRes["qualificationStatus"])
+	}
+	myApp := get(t, application, "/admin-api/veterinarian/application", ownerToken).obj(t)
+	if myApp["certificateNumber"] != "VET-WX-2026-009" {
+		t.Fatalf("查询本人申请记录失败 = %v", myApp)
+	}
+
+	// 4. 管理员审核通过 -> 自动追加 veterinarian 角色并保留 pet_owner 双角色
+	adminToken := login(t, application, "admin", "admin123")
+	reviewed := post(t, application, "/admin-api/admin/qualifications/"+userID+"/review", adminToken, map[string]any{
+		"status": "APPROVED", "remark": "证件核验通过",
+	}).obj(t)
+	if reviewed["qualificationStatus"] != "APPROVED" {
+		t.Fatalf("审核后状态应为 APPROVED，实际 = %v", reviewed["qualificationStatus"])
+	}
+	roleList := get(t, application, "/admin-api/system/user/role-dept", ownerToken).arr(t)
+	if len(roleList) != 2 {
+		t.Fatalf("审核通过后应保留双角色，实际 = %v", roleList)
+	}
+	chosen := post(t, application, "/admin-api/system/auth/choose-role?refreshToken="+refreshToken+"&roleId=veterinarian", "", nil).obj(t)
+	vetToken, _ := chosen["accessToken"].(string)
+	if vetToken == "" {
+		t.Fatal("切换到 veterinarian 角色未返回 accessToken")
+	}
+
+	// 5. 防自接单校验：自己下单后，候选列表不含本人，强行接单返回 403
+	pet := post(t, application, "/admin-api/pet/pets", ownerToken, map[string]any{
+		"name": "汤圆", "gender": "MALE", "category": "CAT", "breed": "布偶", "vaccines": []any{},
+	}).obj(t)
+	orderID := idOf(createOrder(t, application, ownerToken, pet["id"]))
+	pay := post(t, application, "/admin-api/consultations/"+orderID+"/pay", ownerToken, nil).obj(t)
+	for _, cid := range pay["candidateVeterinarianIds"].([]any) {
+		if idOf(cid) == userID {
+			t.Fatalf("匹配候选兽医不应包含订单宠物主本人: %s", userID)
+		}
+	}
+	cands := get(t, application, "/admin-api/veterinarian/orders/candidates", vetToken).arr(t)
+	for _, item := range cands {
+		if idOf(item.(map[string]any)["id"]) == orderID {
+			t.Fatal("兽医候选单不应出现自己的问诊订单")
+		}
+	}
+	denied := postRaw(t, application, http.MethodPost, "/admin-api/veterinarian/orders/"+orderID+"/accept", vetToken, nil)
+	if decode(t, denied.Body).code != 403 {
+		t.Fatalf("自接单应返回 403，实际 = %s", denied.Body)
+	}
+
+	// 6. 管理员驳回/撤销后移除 veterinarian，仍保留 pet_owner
+	post(t, application, "/admin-api/admin/qualifications/"+userID+"/review", adminToken, map[string]any{
+		"status": "REJECTED", "remark": "证件过期",
+	})
+	roleListAfter := get(t, application, "/admin-api/system/user/role-dept", ownerToken).arr(t)
+	if len(roleListAfter) != 1 || roleListAfter[0].(map[string]any)["roleId"] != "pet_owner" {
+		t.Fatalf("驳回后应仅保留 pet_owner，实际 = %v", roleListAfter)
+	}
+}
+
 func newTestApp(t *testing.T) *App {
 	t.Helper()
 	name := strings.NewReplacer("/", "_", " ", "_").Replace(t.Name())
@@ -266,6 +349,7 @@ func newTestApp(t *testing.T) *App {
 		AllowedOriginPatterns: []string{"*"},
 		PlatformFeeRate:       decimal.RequireFromString("0.30"),
 		OrderTimeoutScan:      time.Hour,
+		WechatMockLogin:       true,
 	}
 	database, err := db.Open(cfg)
 	if err != nil {

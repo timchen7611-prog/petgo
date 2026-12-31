@@ -8,6 +8,10 @@ type LoginRequest struct {
 	Capcha   string `json:"capcha"`
 }
 
+type WxLoginRequest struct {
+	Code string `json:"code"`
+}
+
 type UpdateProfileRequest struct {
 	Nickname         *string `json:"nickname"`
 	Phone            *string `json:"phone"`

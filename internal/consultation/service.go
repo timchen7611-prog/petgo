@@ -256,6 +256,10 @@ func (s *Service) CandidateOrders(p auth.Principal) ([]view.OrderView, error) {
 	}
 	filtered := make([]domain.ConsultationOrder, 0)
 	for _, order := range orders {
+		// 双角色防自接单：候选单列表过滤本人发起的问诊
+		if order.OwnerID == p.UserID {
+			continue
+		}
 		if textutil.ContainsID(order.CandidateVetIds, p.UserID) && !textutil.ContainsID(order.RejectedVetIds, p.UserID) {
 			filtered = append(filtered, order)
 		}
@@ -273,6 +277,9 @@ func (s *Service) Accept(p auth.Principal, id int64) (view.OrderView, error) {
 		}
 		if order.Status != domain.OrderWaitingAcceptance {
 			return biz.New(409, "订单已被其他兽医接取")
+		}
+		if order.OwnerID == p.UserID {
+			return biz.New(403, "不能接取自己的问诊订单")
 		}
 		if !textutil.ContainsID(order.CandidateVetIds, p.UserID) || textutil.ContainsID(order.RejectedVetIds, p.UserID) {
 			return biz.New(403, "该订单未分配给当前兽医")
@@ -1061,10 +1068,15 @@ func (s *Service) match(tx *gorm.DB, order *domain.ConsultationOrder, excluded m
 			AcceptedToday:   accepted,
 		})
 	}
-	if excluded == nil {
-		excluded = map[int64]struct{}{}
+	mergedExcluded := make(map[int64]struct{}, len(excluded)+1)
+	for id := range excluded {
+		mergedExcluded[id] = struct{}{}
 	}
-	ids := SelectCandidates(candidates, order.SymptomTags, excluded, now)
+	// 双角色防自接单：自动匹配候选兽医时排除订单宠物主本人
+	if order.OwnerID > 0 {
+		mergedExcluded[order.OwnerID] = struct{}{}
+	}
+	ids := SelectCandidates(candidates, order.SymptomTags, mergedExcluded, now)
 	order.CandidateVetIds = textutil.JoinIDs(ids)
 	if ids == nil {
 		ids = []int64{}

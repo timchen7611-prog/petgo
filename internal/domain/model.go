@@ -79,6 +79,8 @@ type User struct {
 	AvatarURL        *string        `gorm:"column:avatar_url"`
 	RealName         *string        `gorm:"column:real_name;size:64"`
 	EmergencyContact *string        `gorm:"column:emergency_contact;size:64"`
+	WxOpenID         *string        `gorm:"column:wx_openid;size:64;uniqueIndex"`
+	WxUnionID        *string        `gorm:"column:wx_unionid;size:64"`
 	Enabled          bool           `gorm:"not null;default:true"`
 	CreatedAt        clock.WallTime `gorm:"column:created_at;autoCreateTime:false"`
 	UpdatedAt        clock.WallTime `gorm:"column:updated_at;autoUpdateTime:false"`
