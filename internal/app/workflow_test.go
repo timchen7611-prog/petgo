@@ -302,7 +302,7 @@ func TestWxLoginVetApplyDualRoleAndNoSelfAccept(t *testing.T) {
 
 	// 5. 防自接单校验：自己下单后，候选列表不含本人，强行接单返回 403
 	pet := post(t, application, "/admin-api/pet/pets", ownerToken, map[string]any{
-		"name": "汤圆", "gender": "MALE", "category": "CAT", "breed": "布偶", "vaccines": []any{},
+		"name": "汤圆", "gender": "公", "category": "猫", "breed": "布偶", "vaccines": []any{},
 	}).obj(t)
 	orderID := idOf(createOrder(t, application, ownerToken, pet["id"]))
 	pay := post(t, application, "/admin-api/consultations/"+orderID+"/pay", ownerToken, nil).obj(t)
