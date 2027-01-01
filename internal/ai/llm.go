@@ -90,7 +90,7 @@ func NewLLMClient(cfg config.Config) LLMClient {
 		}
 		model := strings.TrimSpace(cfg.AIModel)
 		if model == "" {
-			model = "gemini-2.5-flash"
+			model = "gemini-3.5-flash-lite"
 		}
 		return &GeminiClient{
 			apiKey:     apiKey,
