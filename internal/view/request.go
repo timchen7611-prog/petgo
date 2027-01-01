@@ -120,3 +120,52 @@ type WithdrawalReviewRequest struct {
 	Approved bool    `json:"approved"`
 	Remark   *string `json:"remark"`
 }
+
+// ==================== AI 智能问诊与营养咨询 ====================
+
+type CreateAISessionRequest struct {
+	PetID          *int64  `json:"petId"`
+	Mode           string  `json:"mode"` // AUTO | MEDICAL | NUTRITION
+	InitialMessage *string `json:"initialMessage"`
+}
+
+type SendAIMessageRequest struct {
+	Content string `json:"content"`
+}
+
+type UpdateAIStateRequest struct {
+	PetID               *int64   `json:"petId"`
+	Mode                *string  `json:"mode"`
+	Species             *string  `json:"species"`
+	Breed               *string  `json:"breed"`
+	Age                 *string  `json:"age"`
+	AgeMonths           *int     `json:"ageMonths"`
+	WeightKg            *float64 `json:"weightKg"`
+	Neutered            *bool    `json:"neutered"`
+	Gender              *string  `json:"gender"`
+	Allergies           *string  `json:"allergies"`
+	MedicalHistory      *string  `json:"medicalHistory"`
+	ChiefComplaint      *string  `json:"chiefComplaint"`
+	SymptomTags         []string `json:"symptomTags"`
+	Duration            *string  `json:"duration"`
+	MentalState         *string  `json:"mentalState"`
+	Appetite            *string  `json:"appetite"`
+	WaterIntake         *string  `json:"waterIntake"`
+	Excretion           *string  `json:"excretion"`
+	VaccineDeworm       *string  `json:"vaccineDeworm"`
+	PastHistory         *string  `json:"pastHistory"`
+	SuspectedIngestion  *string  `json:"suspectedIngestion"`
+	NutritionGoal       *string  `json:"nutritionGoal"`
+	CurrentDiet         *string  `json:"currentDiet"`
+	ActivityLevel       *string  `json:"activityLevel"`
+	BodyCondition       *string  `json:"bodyCondition"`
+	DietaryRestrictions *string  `json:"dietaryRestrictions"`
+}
+
+type AIHandoffRequest struct {
+	PetID       *int64  `json:"petId"`
+	Type        *string `json:"type"` // NORMAL | URGENT，缺省由后端按风险等级自动推荐
+	CouponID    *int64  `json:"couponId"`
+	ExtraNote   *string `json:"extraNote"`
+	CreateOrder bool    `json:"createOrder"` // true=直接创建人工问诊订单，false=仅返回预填摘要
+}

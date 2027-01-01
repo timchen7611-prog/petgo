@@ -13,6 +13,7 @@ import (
 	"gorm.io/gorm"
 
 	"wangmiao/pet-backend/internal/admin"
+	"wangmiao/pet-backend/internal/ai"
 	"wangmiao/pet-backend/internal/auth"
 	"wangmiao/pet-backend/internal/biz"
 	"wangmiao/pet-backend/internal/consultation"
@@ -35,6 +36,7 @@ type Deps struct {
 	Users     *user.Service
 	Pets      *pet.Service
 	Consult   *consultation.Service
+	AI        *ai.Service
 	Vets      *veterinarian.Service
 	Admin     *admin.Service
 	Files     *file.Service
@@ -193,6 +195,7 @@ func NewEngine(deps Deps) *gin.Engine {
 	registerDict(authed)
 	registerPet(authed, deps)
 	registerConsult(authed, deps)
+	registerAI(authed, deps)
 	registerFile(authed, deps)
 	registerCoupon(authed, deps)
 
@@ -882,6 +885,153 @@ func registerCoupon(g *gin.RouterGroup, deps Deps) {
 	})
 }
 
+func registerAI(g *gin.RouterGroup, deps Deps) {
+	if deps.AI == nil {
+		return
+	}
+	g.POST("/ai/sessions", func(c *gin.Context) {
+		var req view.CreateAISessionRequest
+		if c.Request.ContentLength > 0 {
+			if err := Bind(c, &req); err != nil {
+				WriteErr(c, err)
+				return
+			}
+		}
+		principal, _ := Principal(c)
+		data, err := deps.AI.CreateSession(c.Request.Context(), principal, req)
+		Write(c, data, err)
+	})
+	g.GET("/ai/sessions", func(c *gin.Context) {
+		mode := strings.ToUpper(strings.TrimSpace(c.Query("mode")))
+		if mode != "" {
+			if _, ok := aiModes[mode]; !ok {
+				WriteErr(c, biz.New(400, "请求参数格式不正确"))
+				return
+			}
+		}
+		riskLevel := strings.ToUpper(strings.TrimSpace(c.Query("riskLevel")))
+		if riskLevel != "" {
+			if _, ok := aiRiskLevels[riskLevel]; !ok {
+				WriteErr(c, biz.New(400, "请求参数格式不正确"))
+				return
+			}
+		}
+		principal, _ := Principal(c)
+		data, err := deps.AI.ListSessions(principal, mode, riskLevel)
+		Write(c, data, err)
+	})
+	g.GET("/ai/sessions/:id", func(c *gin.Context) {
+		id, err := PathID(c, "id")
+		if err != nil {
+			WriteErr(c, err)
+			return
+		}
+		principal, _ := Principal(c)
+		data, err := deps.AI.GetSession(principal, id)
+		Write(c, data, err)
+	})
+	g.POST("/ai/sessions/:id/messages", func(c *gin.Context) {
+		id, err := PathID(c, "id")
+		if err != nil {
+			WriteErr(c, err)
+			return
+		}
+		var req view.SendAIMessageRequest
+		if err := Bind(c, &req); err != nil {
+			WriteErr(c, err)
+			return
+		}
+		principal, _ := Principal(c)
+		data, err := deps.AI.SendMessage(c.Request.Context(), principal, id, req)
+		Write(c, data, err)
+	})
+	g.POST("/ai/sessions/:id/messages/stream", func(c *gin.Context) {
+		id, err := PathID(c, "id")
+		if err != nil {
+			WriteErr(c, err)
+			return
+		}
+		var req view.SendAIMessageRequest
+		if err := Bind(c, &req); err != nil {
+			WriteErr(c, err)
+			return
+		}
+		principal, _ := Principal(c)
+		flusher, _ := c.Writer.(http.Flusher)
+		streamStarted := false
+		emit := func(event string, payload any) error {
+			if !streamStarted {
+				c.Writer.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+				c.Writer.Header().Set("Cache-Control", "no-cache")
+				c.Writer.Header().Set("Connection", "keep-alive")
+				c.Status(http.StatusOK)
+				streamStarted = true
+			}
+			if _, wErr := c.Writer.Write(consultation.FormatSSE(event, payload)); wErr != nil {
+				return wErr
+			}
+			if flusher != nil {
+				flusher.Flush()
+			}
+			return nil
+		}
+		if _, err := deps.AI.SendMessageStream(c.Request.Context(), principal, id, req, emit); err != nil {
+			if !streamStarted {
+				WriteErr(c, err)
+				return
+			}
+			code := 500
+			msg := "服务器内部错误"
+			if bErr, ok := biz.As(err); ok {
+				code = bErr.Code
+				msg = bErr.Msg
+			}
+			_ = emit("error", gin.H{"code": code, "msg": msg})
+		}
+	})
+	g.PUT("/ai/sessions/:id/state", func(c *gin.Context) {
+		id, err := PathID(c, "id")
+		if err != nil {
+			WriteErr(c, err)
+			return
+		}
+		var req view.UpdateAIStateRequest
+		if err := Bind(c, &req); err != nil {
+			WriteErr(c, err)
+			return
+		}
+		principal, _ := Principal(c)
+		data, err := deps.AI.UpdateState(c.Request.Context(), principal, id, req)
+		Write(c, data, err)
+	})
+	g.POST("/ai/sessions/:id/handoff", func(c *gin.Context) {
+		id, err := PathID(c, "id")
+		if err != nil {
+			WriteErr(c, err)
+			return
+		}
+		var req view.AIHandoffRequest
+		if c.Request.ContentLength > 0 {
+			if err := Bind(c, &req); err != nil {
+				WriteErr(c, err)
+				return
+			}
+		}
+		principal, _ := Principal(c)
+		data, err := deps.AI.HandoffToConsultation(c.Request.Context(), principal, id, req)
+		Write(c, data, err)
+	})
+	g.DELETE("/ai/sessions/:id", func(c *gin.Context) {
+		id, err := PathID(c, "id")
+		if err != nil {
+			WriteErr(c, err)
+			return
+		}
+		principal, _ := Principal(c)
+		Write(c, nil, deps.AI.CloseSession(c.Request.Context(), principal, id))
+	})
+}
+
 func serveUpload(c *gin.Context, uploadDir string) {
 	name := strings.TrimPrefix(c.Param("filepath"), "/")
 	name = filepath.Clean(name)
@@ -940,6 +1090,14 @@ var auditStatuses = map[string]struct{}{
 var withdrawalStatuses = map[string]struct{}{
 	domain.WithdrawalRisk: {}, domain.WithdrawalFinance: {}, domain.WithdrawalPaying: {},
 	domain.WithdrawalPaid: {}, domain.WithdrawalRejected: {},
+}
+
+var aiModes = map[string]struct{}{
+	domain.AIModeAuto: {}, domain.AIModeMedical: {}, domain.AIModeNutrition: {},
+}
+
+var aiRiskLevels = map[string]struct{}{
+	domain.AIRiskLow: {}, domain.AIRiskMedium: {}, domain.AIRiskHigh: {}, domain.AIRiskCritical: {},
 }
 
 func optionalEnum(c *gin.Context, allowed map[string]struct{}) (string, error) {

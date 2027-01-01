@@ -68,6 +68,8 @@ func Open(cfg config.Config) (*gorm.DB, error) {
 			&domain.RefundOrder{},
 			&domain.WalletLedger{},
 			&domain.AuditLog{},
+			&domain.AISession{},
+			&domain.AIMessage{},
 		); err != nil {
 			return nil, err
 		}

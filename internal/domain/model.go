@@ -74,6 +74,29 @@ const (
 	LedgerWithdrawFreeze = "WITHDRAW_FREEZE"
 	LedgerWithdrawRefund = "WITHDRAW_REFUND"
 	LedgerWithdrawPaid   = "WITHDRAW_PAID"
+
+	AIModeAuto      = "AUTO"
+	AIModeMedical   = "MEDICAL"
+	AIModeNutrition = "NUTRITION"
+
+	AIStageInit              = "INIT"
+	AIStageCollectingProfile = "COLLECTING_PROFILE"
+	AIStageCollectingSlots   = "COLLECTING_SLOTS"
+	AIStageReadyForAdvice    = "READY_FOR_ADVICE"
+	AIStageFollowUp          = "FOLLOW_UP"
+	AIStageEmergencyStop     = "EMERGENCY_STOP"
+
+	AIRiskLow      = "LOW"
+	AIRiskMedium   = "MEDIUM"
+	AIRiskHigh     = "HIGH"
+	AIRiskCritical = "CRITICAL"
+
+	AISessionActive = "ACTIVE"
+	AISessionClosed = "CLOSED"
+
+	AIMsgRoleUser      = "USER"
+	AIMsgRoleAssistant = "ASSISTANT"
+	AIMsgRoleSystem    = "SYSTEM"
 )
 
 type RoleInfo struct {
@@ -404,3 +427,47 @@ type WalletLedger struct {
 }
 
 func (WalletLedger) TableName() string { return "wm_wallet_ledger" }
+
+// AISession 宠物智能问诊与营养咨询会话（含状态机持久化快照）
+type AISession struct {
+	ID               int64          `gorm:"primaryKey;autoIncrement"`
+	SessionNo        string         `gorm:"column:session_no;size:40;uniqueIndex;not null"`
+	OwnerID          int64          `gorm:"column:owner_id;not null;index"`
+	Owner            User           `gorm:"foreignKey:OwnerID"`
+	PetID            *int64         `gorm:"column:pet_id;index"`
+	Pet              *Pet           `gorm:"foreignKey:PetID"`
+	Mode             string         `gorm:"size:32;not null;default:'AUTO';index"`
+	Stage            string         `gorm:"size:32;not null;default:'INIT'"`
+	Status           string         `gorm:"size:32;not null;default:'ACTIVE';index"`
+	RiskLevel        string         `gorm:"column:risk_level;size:32;not null;default:'LOW';index"`
+	EmergencyFlag    bool           `gorm:"column:emergency_flag;not null;default:false"`
+	EmergencyCode    *string        `gorm:"column:emergency_code;size:64"`
+	EmergencySummary *string        `gorm:"column:emergency_summary;size:1000"`
+	Title            string         `gorm:"size:120;not null"`
+	StateJSON        string         `gorm:"column:state_json;type:text;not null"`
+	LinkedOrderID    *int64         `gorm:"column:linked_order_id;index"`
+	TurnCount        int            `gorm:"column:turn_count;not null;default:0"`
+	LastActiveAt     clock.WallTime `gorm:"column:last_active_at;autoCreateTime:false"`
+	CreatedAt        clock.WallTime `gorm:"column:created_at;autoCreateTime:false"`
+	UpdatedAt        clock.WallTime `gorm:"column:updated_at;autoUpdateTime:false"`
+}
+
+func (AISession) TableName() string { return "wm_ai_session" }
+
+// AIMessage 宠物智能问诊与营养咨询消息记录
+type AIMessage struct {
+	ID           int64          `gorm:"primaryKey;autoIncrement"`
+	SessionID    int64          `gorm:"column:session_id;not null;index"`
+	Role         string         `gorm:"size:20;not null"`
+	Content      string         `gorm:"type:text;not null"`
+	Mode         string         `gorm:"size:32;not null"`
+	Stage        string         `gorm:"size:32;not null"`
+	RiskLevel    string         `gorm:"column:risk_level;size:32;not null;default:'LOW'"`
+	GuardrailHit bool           `gorm:"column:guardrail_hit;not null;default:false"`
+	Provider     string         `gorm:"size:32"`
+	Model        string         `gorm:"size:64"`
+	MetadataJSON *string        `gorm:"column:metadata_json;type:text"`
+	CreatedAt    clock.WallTime `gorm:"column:created_at;autoCreateTime:false"`
+}
+
+func (AIMessage) TableName() string { return "wm_ai_message" }

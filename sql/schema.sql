@@ -267,3 +267,49 @@ CREATE TABLE IF NOT EXISTS `wm_wallet_ledger` (
   KEY `idx_wm_wallet_ledger_vet_id` (`veterinarian_id`),
   KEY `idx_wm_wallet_ledger_type` (`type`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `wm_ai_session` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `session_no` VARCHAR(40) NOT NULL,
+  `owner_id` BIGINT NOT NULL,
+  `pet_id` BIGINT DEFAULT NULL,
+  `mode` VARCHAR(32) NOT NULL DEFAULT 'AUTO',
+  `stage` VARCHAR(32) NOT NULL DEFAULT 'INIT',
+  `status` VARCHAR(32) NOT NULL DEFAULT 'ACTIVE',
+  `risk_level` VARCHAR(32) NOT NULL DEFAULT 'LOW',
+  `emergency_flag` TINYINT(1) NOT NULL DEFAULT 0,
+  `emergency_code` VARCHAR(64) DEFAULT NULL,
+  `emergency_summary` VARCHAR(1000) DEFAULT NULL,
+  `title` VARCHAR(120) NOT NULL,
+  `state_json` TEXT NOT NULL,
+  `linked_order_id` BIGINT DEFAULT NULL,
+  `turn_count` INT NOT NULL DEFAULT 0,
+  `last_active_at` DATETIME(3) DEFAULT NULL,
+  `created_at` DATETIME(3) DEFAULT NULL,
+  `updated_at` DATETIME(3) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `idx_wm_ai_session_session_no` (`session_no`),
+  KEY `idx_wm_ai_session_owner_id` (`owner_id`),
+  KEY `idx_wm_ai_session_pet_id` (`pet_id`),
+  KEY `idx_wm_ai_session_mode` (`mode`),
+  KEY `idx_wm_ai_session_status` (`status`),
+  KEY `idx_wm_ai_session_risk_level` (`risk_level`),
+  KEY `idx_wm_ai_session_linked_order_id` (`linked_order_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `wm_ai_message` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `session_id` BIGINT NOT NULL,
+  `role` VARCHAR(20) NOT NULL,
+  `content` TEXT NOT NULL,
+  `mode` VARCHAR(32) NOT NULL,
+  `stage` VARCHAR(32) NOT NULL,
+  `risk_level` VARCHAR(32) NOT NULL DEFAULT 'LOW',
+  `guardrail_hit` TINYINT(1) NOT NULL DEFAULT 0,
+  `provider` VARCHAR(32) DEFAULT NULL,
+  `model` VARCHAR(64) DEFAULT NULL,
+  `metadata_json` TEXT DEFAULT NULL,
+  `created_at` DATETIME(3) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_wm_ai_message_session_id` (`session_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

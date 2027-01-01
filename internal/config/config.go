@@ -40,6 +40,12 @@ type Config struct {
 	WechatPayPlatformPubPath string
 	WechatPayNotifyURL       string
 	WechatPayRefundNotifyURL string
+	AIProvider               string
+	AIAPIKey                 string
+	AIBaseURL                string
+	AIModel                  string
+	AITimeoutSeconds         int
+	AIMaxHistoryTurns        int
 }
 
 func Load() Config {
@@ -73,6 +79,15 @@ func Load() Config {
 	if wechatPayMode != "real" {
 		wechatPayMode = "mock"
 	}
+	aiAPIKey := strings.TrimSpace(os.Getenv("AI_API_KEY"))
+	aiProvider := strings.ToLower(getenv("AI_PROVIDER", "auto"))
+	if aiProvider == "auto" {
+		if aiAPIKey != "" {
+			aiProvider = "gemini"
+		} else {
+			aiProvider = "mock"
+		}
+	}
 	return Config{
 		Env:                      env,
 		Port:                     getenv("SERVER_PORT", getenv("PORT", "8080")),
@@ -101,6 +116,12 @@ func Load() Config {
 		WechatPayPlatformPubPath: os.Getenv("WECHAT_PAY_PLATFORM_PUB_KEY_PATH"),
 		WechatPayNotifyURL:       os.Getenv("WECHAT_PAY_NOTIFY_URL"),
 		WechatPayRefundNotifyURL: os.Getenv("WECHAT_PAY_REFUND_NOTIFY_URL"),
+		AIProvider:               aiProvider,
+		AIAPIKey:                 aiAPIKey,
+		AIBaseURL:                strings.TrimSpace(os.Getenv("AI_BASE_URL")),
+		AIModel:                  strings.TrimSpace(os.Getenv("AI_MODEL")),
+		AITimeoutSeconds:         getenvInt("AI_TIMEOUT_SECONDS", 30),
+		AIMaxHistoryTurns:        getenvInt("AI_MAX_HISTORY_TURNS", 12),
 	}
 }
 

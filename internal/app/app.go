@@ -9,6 +9,7 @@ import (
 	"gorm.io/gorm"
 
 	"wangmiao/pet-backend/internal/admin"
+	"wangmiao/pet-backend/internal/ai"
 	"wangmiao/pet-backend/internal/auth"
 	"wangmiao/pet-backend/internal/config"
 	"wangmiao/pet-backend/internal/consultation"
@@ -27,6 +28,7 @@ type App struct {
 	DB      *gorm.DB
 	Engine  *gin.Engine
 	Consult *consultation.Service
+	AI      *ai.Service
 }
 
 func New(cfg config.Config, database *gorm.DB) (*App, error) {
@@ -56,10 +58,12 @@ func New(cfg config.Config, database *gorm.DB) (*App, error) {
 		return nil, err
 	}
 	consult.SetWxPay(wxPayClient)
+	aiSvc := ai.New(database, cfg, consult)
 	application := &App{
 		Config:  cfg,
 		DB:      database,
 		Consult: consult,
+		AI:      aiSvc,
 		Engine: httpx.NewEngine(httpx.Deps{
 			Env:       cfg.Env,
 			Origins:   cfg.AllowedOriginPatterns,
@@ -70,6 +74,7 @@ func New(cfg config.Config, database *gorm.DB) (*App, error) {
 			Users:     user.New(database),
 			Pets:      pet.New(database),
 			Consult:   consult,
+			AI:        aiSvc,
 			Vets:      veterinarian.New(database, consult),
 			Admin:     admin.New(database, consult),
 			Files:     file.New(cfg),

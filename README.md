@@ -39,6 +39,12 @@ go run ./cmd/server
 | `ALLOWED_ORIGIN_PATTERNS` | `*` | 逗号分隔的来源，`*` 表示全部 |
 | `PLATFORM_FEE_RATE` | `0.30` | 平台抽成 |
 | `ORDER_TIMEOUT_SCAN_MS` | `30000` | 超时订单扫描间隔 |
+| `AI_PROVIDER` | `auto` | AI 推理网关：`gemini` / `deepseek` / `openai` / `mock`（`auto` 在有 Key 时默认 `gemini`，无 Key 时降级 `mock`） |
+| `AI_API_KEY` | 空 | 大模型 API Key（留空时自动启用本地确定性分诊与营养计算引擎） |
+| `AI_BASE_URL` | 按 Provider 默认 | 自定义 OpenAI/DeepSeek/Gemini 兼容接口地址 |
+| `AI_MODEL` | 按 Provider 默认 | 模型名（DeepSeek 默认 `deepseek-chat`，Gemini 默认 `gemini-2.5-flash`，OpenAI 默认 `gpt-4o-mini`） |
+| `AI_TIMEOUT_SECONDS` | `30` | 大模型 HTTP 请求超时时间（秒） |
+| `AI_MAX_HISTORY_TURNS` | `12` | AI 对话上下文窗口最大历史轮数 |
 
 MySQL 可以复用 Java 目录里的 Compose（宿主机端口 3307）：
 
